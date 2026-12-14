@@ -109,28 +109,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Configurar Java 17
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: maven
+      - name: Construir imagem Docker para scan SCA das dependências efetivas
+        run: docker build -t beneficios-api:sca .
 
-      - name: Empacotar JAR e extrair dependências resolvidas
-        run: |
-          chmod +x mvnw
-          ./mvnw --batch-mode --no-transfer-progress package -DskipTests
-          rm -rf /tmp/sca-libs
-          mkdir -p /tmp/sca-libs
-          unzip -q -j target/beneficios-api-*.jar 'BOOT-INF/lib/*.jar' -d /tmp/sca-libs
-          echo "JARs extraídos para SCA: $(ls -1 /tmp/sca-libs/*.jar | wc -l)"
-
-      - name: Executar scan SCA informativo (Trivy)
+      - name: Executar scan SCA informativo (Trivy image / Java libraries)
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          scan-type: 'fs'
-          scan-ref: '/tmp/sca-libs'
+          scan-type: 'image'
+          image-ref: 'beneficios-api:sca'
+          vuln-type: 'library'
           scanners: 'vuln'
           list-all-pkgs: true
           format: 'json'
@@ -144,7 +132,7 @@ jobs:
           from collections import Counter
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          lines = ["## Scan de Dependências (Trivy SCA — informativo)", ""]
+          lines = ["## Scan de Dependências Java (Trivy SCA — informativo)", ""]
 
           if not os.path.exists("trivy-results.json"):
               lines.append("Aviso: `trivy-results.json` não foi gerado (falha transitória no scanner; build não bloqueado).")
@@ -154,7 +142,8 @@ jobs:
               vulns = []
               seen = set()
               for res in report.get("Results") or []:
-                  target = res.get("Target", "")
+                  if res.get("Type") != "jar":
+                      continue
                   for p in res.get("Packages") or []:
                       pkgs.add((p.get("Name", ""), p.get("Version", "")))
                   for v in res.get("Vulnerabilities") or []:
@@ -168,14 +157,13 @@ jobs:
                           "pkg": v.get("PkgName", ""),
                           "installed": v.get("InstalledVersion", ""),
                           "fixed": v.get("FixedVersion", "") or "-",
-                          "target": target,
                       })
 
               order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
               vulns.sort(key=lambda x: (order.get(x["severity"], 9), x["cve"], x["pkg"]))
               counts = Counter(v["severity"] for v in vulns)
 
-              lines.append(f"Pacotes Java analisados (BOOT-INF/lib): **{len(pkgs)}**")
+              lines.append(f"Pacotes Java analisados (imagem `/app/app.jar`): **{len(pkgs)}**")
               lines.append(
                   f"Total de achados únicos: **{len(vulns)}** "
                   f"(CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}, "
@@ -183,14 +171,14 @@ jobs:
               )
               lines.append("")
               if len(pkgs) == 0:
-                  lines.append("Aviso: nenhum pacote analisado pelo Trivy (verificar configuração do alvo).")
+                  lines.append("Aviso: nenhum pacote Java analisado pelo Trivy (verificar configuração do alvo).")
               elif vulns:
                   lines.append("| Severidade | CVE | Pacote | Versão efetiva | Correção |")
                   lines.append("|---|---|---|---|---|")
                   for v in vulns:
                       lines.append(f"| {v['severity']} | {v['cve']} | `{v['pkg']}` | `{v['installed']}` | `{v['fixed']}` |")
               else:
-                  lines.append("Nenhuma vulnerabilidade reportada pelo Trivy nos pacotes analisados.")
+                  lines.append("Nenhuma vulnerabilidade reportada pelo Trivy nos pacotes Java analisados.")
 
           text = "\n".join(lines) + "\n"
           print(text)
