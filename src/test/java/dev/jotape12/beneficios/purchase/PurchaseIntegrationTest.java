@@ -52,6 +52,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 class PurchaseIntegrationTest {
     private static final String SECRET = "test-only-secret-with-at-least-48-bytes-long-for-hmac";
     private static final UUID ESTABLISHMENT = UUID.fromString("00000000-0000-0000-0000-000000000003");
+    private static final UUID SECOND_ESTABLISHMENT = UUID.fromString("00000000-0000-0000-0000-000000000005");
     private static final UUID COLLABORATOR = UUID.fromString("00000000-0000-0000-0000-000000000002");
     private UUID wallet;
 
@@ -277,12 +278,8 @@ class PurchaseIntegrationTest {
                         .content("{\"carteiraId\":\"" + foodWallet + "\",\"valorCentavos\":1}"))
                 .andExpect(status().isUnprocessableEntity()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.detail").value("Compra incompatível com a categoria ou saldo disponível"));
-        UUID foodEstablishment = UUID.randomUUID();
-        jdbc.update("INSERT INTO app_user (id, username, password_hash, profile, enabled) VALUES (?, ?, 'x', 'ESTABELECIMENTO', TRUE)",
-                foodEstablishment, foodEstablishment + "@example.invalid");
-        jdbc.update("INSERT INTO estabelecimento (id, categoria) VALUES (?, 'ALIMENTACAO')", foodEstablishment);
         credit(wallet, 1000);
-        http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, foodEstablishment)))
+        http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, SECOND_ESTABLISHMENT)))
                         .header("Idempotency-Key", "reverse-category").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
                 .andExpect(status().isUnprocessableEntity())
@@ -319,19 +316,20 @@ class PurchaseIntegrationTest {
 
     @Test
     void sameKeyIsIndependentBetweenEstablishments() throws Exception {
-        UUID secondEstablishment = UUID.randomUUID();
-        jdbc.update("INSERT INTO app_user (id, username, password_hash, profile, enabled) VALUES (?, ?, 'x', 'ESTABELECIMENTO', TRUE)",
-                secondEstablishment, secondEstablishment + "@example.invalid");
-        jdbc.update("INSERT INTO estabelecimento (id, categoria) VALUES (?, 'REFEICAO')", secondEstablishment);
-        credit(wallet, 200);
-        String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}";
-        for (UUID establishment : new UUID[] {ESTABLISHMENT, secondEstablishment}) {
+        UUID secondWallet = UUID.randomUUID();
+        jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, 'ALIMENTACAO')", secondWallet, COLLABORATOR);
+        credit(wallet, 100);
+        credit(secondWallet, 100);
+        for (UUID establishment : new UUID[] {ESTABLISHMENT, SECOND_ESTABLISHMENT}) {
+            UUID purchaseWallet = establishment.equals(ESTABLISHMENT) ? wallet : secondWallet;
+            String body = "{\"carteiraId\":\"" + purchaseWallet + "\",\"valorCentavos\":100}";
             http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, establishment)))
                             .header("Idempotency-Key", "same-key-different-establishment")
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isCreated());
         }
-        assertThat(debitCount(wallet)).isEqualTo(2);
+        assertThat(debitCount(wallet)).isEqualTo(1);
+        assertThat(debitCount(secondWallet)).isEqualTo(1);
     }
 
     @Test

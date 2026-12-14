@@ -643,8 +643,10 @@ class AuthIntegrationTest {
     void localSeedIsRepeatableAndDoesNotOccupyVersionTwo() {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_user WHERE id IN "
                 + "('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', "
-                + "'00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004')",
-                Integer.class)).isEqualTo(4);
+                + "'00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004', "
+                + "'00000000-0000-0000-0000-000000000005')", Integer.class)).isEqualTo(5);
+        assertThat(jdbc.queryForObject("SELECT categoria FROM estabelecimento WHERE id = "
+                + "'00000000-0000-0000-0000-000000000005'", String.class)).isEqualTo("ALIMENTACAO");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM carteira WHERE id IN "
                 + "('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')",
                 Integer.class)).isEqualTo(2);
