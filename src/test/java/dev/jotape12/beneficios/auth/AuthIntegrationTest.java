@@ -525,6 +525,9 @@ class AuthIntegrationTest {
         int countBeforeTruncate = jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class);
         assertThatThrownBy(() -> jdbc.execute("TRUNCATE TABLE lancamento"))
                 .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.execute("TRUNCATE TABLE lancamento CASCADE"))
+                .isInstanceOf(DataAccessException.class)
+                .satisfies(failure -> assertThat(rootCauseMessage(failure)).contains("append-only"));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class))
                 .isEqualTo(countBeforeTruncate);
     }
@@ -671,6 +674,12 @@ class AuthIntegrationTest {
                         + "VALUES (?, ?, ?, 'COLABORADOR', TRUE)",
                 id, "test-" + id + "@example.invalid", "$2a$10$NoqbWqVK.d/rrZbUpI9FAeIDqPKj8EOQsxvF42uHDZ.iinSvdTmNO");
         return id;
+    }
+
+    private String rootCauseMessage(Throwable failure) {
+        Throwable root = failure;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage();
     }
 
     private long insertLedger(UUID walletId, String type, long amount, UUID establishmentId, Instant createdAt) {

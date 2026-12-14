@@ -3,6 +3,7 @@ package dev.jotape12.beneficios.purchase;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -13,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Callable;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -61,12 +65,14 @@ class PurchaseIntegrationTest {
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> SECRET);
         registry.add("app.wallet.lock-timeout", () -> "2s");
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "20");
     }
 
     @Autowired MockMvc http;
     @Autowired JwtEncoder jwtEncoder;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
+    @Autowired PurchaseService purchaseService;
 
     @BeforeEach
     void createTestWallet() {
@@ -92,8 +98,10 @@ class PurchaseIntegrationTest {
         String snapshot = finalPurchase.getResponse().getContentAsString();
         assertThat(balance(wallet)).isZero();
 
+        String equivalentFormattedBody = "{ \"valorCentavos\" : 6500, \"carteiraId\" : \"" + wallet + "\" }";
         var replay = http.perform(post("/compras").header("Authorization", bearer(token))
-                        .header("Idempotency-Key", "e3-same-key").contentType(MediaType.APPLICATION_JSON).content(finalBody))
+                        .header("Idempotency-Key", "e3-same-key").contentType(MediaType.APPLICATION_JSON)
+                        .content(equivalentFormattedBody))
                 .andExpect(status().isCreated()).andReturn();
         assertThat(replay.getResponse().getContentAsString()).isEqualTo(snapshot);
         assertThat(debitCount(wallet)).isEqualTo(2);
@@ -128,18 +136,24 @@ class PurchaseIntegrationTest {
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "e3-conflict")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":25}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409));
+                .andExpect(status().isConflict()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key já foi usada com outra requisição"));
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "e3-conflict")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":999999}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409));
+                .andExpect(status().isConflict()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key já foi usada com outra requisição"));
         UUID incompatibleWallet = UUID.randomUUID();
         jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, 'ALIMENTACAO')", incompatibleWallet, COLLABORATOR);
         credit(incompatibleWallet, 100);
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "e3-conflict")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + incompatibleWallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.status").value(409));
+                .andExpect(status().isConflict()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key já foi usada com outra requisição"));
     }
 
     @Test
@@ -147,19 +161,36 @@ class PurchaseIntegrationTest {
         String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
         http.perform(post("/compras").header("Authorization", bearer(token)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key deve conter de 1 a 128 caracteres não brancos"));
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "   ")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key deve conter de 1 a 128 caracteres não brancos"));
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "x".repeat(129))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("Idempotency-Key deve conter de 1 a 128 caracteres não brancos"));
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "invalid-amount")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1.5}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.detail").value("A requisição não pôde ser processada."));
+        http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "broken-json")
+                        .contentType(MediaType.APPLICATION_JSON).content("{bad"))
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("A requisição não pôde ser processada."));
+        http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "bad-uuid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carteiraId\":\"not-a-uuid\",\"valorCentavos\":1}"))
+                .andExpect(status().isBadRequest()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("A requisição não pôde ser processada."));
     }
 
     @Test
@@ -184,7 +215,8 @@ class PurchaseIntegrationTest {
         http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, unknownEstablishment)))
                         .header("Idempotency-Key", "unknown-establishment").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.detail").value("Estabelecimento não encontrado"));
+                .andExpect(status().isNotFound()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Estabelecimento não encontrado"));
         assertThat(balance(wallet)).isEqualTo(10);
         assertThat(debitCount(wallet)).isZero();
     }
@@ -193,13 +225,19 @@ class PurchaseIntegrationTest {
     void purchaseRequiresEstablishmentRoleAndAuthentication() throws Exception {
         String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}";
         http.perform(post("/compras").header("Idempotency-Key", "auth-test").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Autenticação necessária"));
         http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.RH, UUID.randomUUID())))
                         .header("Idempotency-Key", "auth-test").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Acesso negado"));
         http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.COLABORADOR, COLLABORATOR)))
                         .header("Idempotency-Key", "auth-test").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Acesso negado"));
     }
 
     @Test
@@ -209,11 +247,22 @@ class PurchaseIntegrationTest {
         String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}";
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "retry-after-credit")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Compra incompatível com a categoria ou saldo disponível"));
         credit(wallet, 50);
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "retry-after-credit")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    void overflowingPostgresNumericBalanceIsRejectedExactly() {
+        credit(wallet, Long.MAX_VALUE);
+        credit(wallet, 1);
+        assertThatThrownBy(() -> purchaseService.purchase(ESTABLISHMENT, "overflowing-balance",
+                new PurchaseRequest(wallet, 1L))).isInstanceOf(ArithmeticException.class);
+        assertThat(debitCount(wallet)).isZero();
     }
 
 
@@ -226,8 +275,8 @@ class PurchaseIntegrationTest {
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "wrong-category")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + foodWallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.detail").value(
-                        "Compra incompatível com a categoria ou saldo disponível"));
+                .andExpect(status().isUnprocessableEntity()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Compra incompatível com a categoria ou saldo disponível"));
         UUID foodEstablishment = UUID.randomUUID();
         jdbc.update("INSERT INTO app_user (id, username, password_hash, profile, enabled) VALUES (?, ?, 'x', 'ESTABELECIMENTO', TRUE)",
                 foodEstablishment, foodEstablishment + "@example.invalid");
@@ -236,12 +285,15 @@ class PurchaseIntegrationTest {
         http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, foodEstablishment)))
                         .header("Idempotency-Key", "reverse-category").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isUnprocessableEntity());
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Compra incompatível com a categoria ou saldo disponível"));
         UUID previouslyMissing = UUID.randomUUID();
         String missingBody = "{\"carteiraId\":\"" + previouslyMissing + "\",\"valorCentavos\":1}";
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "missing-wallet")
                         .contentType(MediaType.APPLICATION_JSON).content(missingBody))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.status").value(404));
+                .andExpect(status().isNotFound()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(404)).andExpect(jsonPath("$.detail").value("Carteira não encontrada"));
         jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, 'REFEICAO')", previouslyMissing, COLLABORATOR);
         credit(previouslyMissing, 1);
         http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "missing-wallet")
@@ -283,6 +335,93 @@ class PurchaseIntegrationTest {
     }
 
     @Test
+    void concurrentSameKeyAndBodyReturnsOneSharedSnapshot() throws Exception {
+        int requestCount = 12;
+        credit(wallet, 1000);
+        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+        String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}";
+        CountDownLatch ready = new CountDownLatch(requestCount);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        List<Future<org.springframework.test.web.servlet.MvcResult>> results = new ArrayList<>();
+        try {
+            for (int index = 0; index < requestCount; index++) {
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    return http.perform(post("/compras").header("Authorization", bearer(token))
+                            .header("Idempotency-Key", "concurrent-same-key")
+                            .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            String snapshot = null;
+            for (Future<org.springframework.test.web.servlet.MvcResult> result : results) {
+                var response = result.get(15, TimeUnit.SECONDS).getResponse();
+                assertThat(response.getStatus()).isEqualTo(201);
+                if (snapshot == null) snapshot = response.getContentAsString();
+                else assertThat(response.getContentAsString()).isEqualTo(snapshot);
+            }
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(debitCount(wallet)).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentSameKeyWithDifferentBodiesProducesOneSuccessAndOneConflict() throws Exception {
+        credit(wallet, 1000);
+        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        List<Future<org.springframework.test.web.servlet.MvcResult>> results = new ArrayList<>();
+        try {
+            for (long amount : new long[] {100, 200}) {
+                String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":" + amount + "}";
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    return http.perform(post("/compras").header("Authorization", bearer(token))
+                            .header("Idempotency-Key", "concurrent-conflict-key")
+                            .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<org.springframework.test.web.servlet.MvcResult> result : results) {
+                statuses.add(result.get(15, TimeUnit.SECONDS).getResponse().getStatus());
+            }
+            assertThat(statuses).containsExactlyInAnyOrder(201, 409);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(debitCount(wallet)).isEqualTo(1);
+    }
+
+    @Test
+    void v5IdempotencyConstraintsRestoreLedgerForeignKeyAndRejectBlankKeys() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pg_constraint "
+                + "WHERE conrelid = 'compra_idempotencia'::regclass AND confrelid = 'lancamento'::regclass",
+                Integer.class)).isEqualTo(1);
+        credit(wallet, 10);
+        var purchase = http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT)))
+                        .header("Idempotency-Key", "constraint-fixture").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
+                .andExpect(status().isCreated()).andReturn();
+        Number ledgerIdValue = com.jayway.jsonpath.JsonPath.read(purchase.getResponse().getContentAsString(), "$.lancamentoId");
+        long ledgerId = ledgerIdValue.longValue();
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO compra_idempotencia "
+                + "(estabelecimento_id,idempotency_key,hash_sha256,status_code,response_body,lancamento_id) "
+                + "VALUES (?, ' ', ?, 201, '{}', ?)", ESTABLISHMENT, "0".repeat(64), ledgerId))
+                .isInstanceOf(DataAccessException.class);
+    }
+
+    @Test
     void advisoryTransactionLockBlocksSameEstablishmentAndKey() throws Exception {
         String key = "held-advisory-lock";
         CountDownLatch acquired = new CountDownLatch(1);
@@ -307,7 +446,9 @@ class PurchaseIntegrationTest {
             http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", key)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                    .andExpect(status().isServiceUnavailable());
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail").value("Operação temporariamente ocupada; tente novamente."));
         } finally {
             release.countDown();
             holder.get(6, TimeUnit.SECONDS);
@@ -341,7 +482,9 @@ class PurchaseIntegrationTest {
             http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "share-lock")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                    .andExpect(status().isServiceUnavailable());
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail").value("Operação temporariamente ocupada; tente novamente."));
         } finally {
             release.countDown();
             holder.get(7, TimeUnit.SECONDS);
@@ -355,31 +498,53 @@ class PurchaseIntegrationTest {
         String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
         credit(wallet, 100);
         CountDownLatch debitInserted = new CountDownLatch(1);
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch releaseT1 = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
         Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE", result -> { result.next(); }, wallet);
             jdbc.update("INSERT INTO lancamento (carteira_id, estabelecimento_id, tipo, valor_centavos) "
                     + "VALUES (?, ?, 'DEBITO', 100)", wallet, ESTABLISHMENT);
             debitInserted.countDown();
             try {
-                Thread.sleep(300);
+                if (!releaseT1.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(exception);
             }
         }));
+        Future<org.springframework.test.web.servlet.MvcResult> purchase = null;
         try {
             assertThat(debitInserted.await(5, TimeUnit.SECONDS)).isTrue();
-            http.perform(post("/compras").header("Authorization", bearer(token)).header("Idempotency-Key", "read-after-lock")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}"))
-                    .andExpect(status().isUnprocessableEntity());
-            holder.get(5, TimeUnit.SECONDS);
+            purchase = executor.submit(() -> http.perform(post("/compras").header("Authorization", bearer(token))
+                    .header("Idempotency-Key", "read-after-lock").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}")).andReturn());
+            String waitingQuery = awaitBlockedPurchaseQuery(purchase);
+            assertThat(waitingQuery).isNotNull().contains("FROM carteira").contains("FOR UPDATE");
+            releaseT1.countDown();
+            var response = purchase.get(5, TimeUnit.SECONDS).getResponse();
+            assertThat(response.getStatus()).isEqualTo(422);
+            assertThat(response.getContentType()).contains(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+            assertThat(response.getContentAsString()).contains("Compra incompatível com a categoria ou saldo disponível");
         } finally {
+            releaseT1.countDown();
+            holder.get(5, TimeUnit.SECONDS);
             executor.shutdownNow();
         }
         assertThat(balance(wallet)).isZero();
         assertThat(debitCount(wallet)).isEqualTo(1);
+    }
+
+    private String awaitBlockedPurchaseQuery(Future<?> request) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline && !request.isDone()) {
+            String query = jdbc.query("SELECT query FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+                            + "AND wait_event_type = 'Lock' AND (query ILIKE '%FROM carteira%' "
+                            + "OR query ILIKE '%INSERT INTO lancamento%') ORDER BY query_start DESC LIMIT 1",
+                    result -> result.next() ? result.getString("query") : null);
+            if (query != null) return query;
+            Thread.sleep(20);
+        }
+        return null;
     }
 
     private static long advisoryKey(UUID establishment, String key) {

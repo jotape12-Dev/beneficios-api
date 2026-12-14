@@ -5,6 +5,6 @@ import jakarta.validation.constraints.Positive;
 import java.util.UUID;
 
 public record PurchaseRequest(
-        @NotNull(message = "não pode ficar em branco") UUID carteiraId,
-        @NotNull(message = "não pode ficar em branco") @Positive(message = "deve ser maior que zero") Long valorCentavos) {
+        @NotNull(message = "não pode ser nulo") UUID carteiraId,
+        @NotNull(message = "não pode ser nulo") @Positive(message = "deve ser maior que zero") Long valorCentavos) {
 }

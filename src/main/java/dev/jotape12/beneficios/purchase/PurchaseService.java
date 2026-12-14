@@ -1,11 +1,13 @@
 package dev.jotape12.beneficios.purchase;
 
+import dev.jotape12.beneficios.wallet.BalanceAmounts;
+import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
@@ -36,12 +38,12 @@ public class PurchaseService {
             throw new InvalidIdempotencyKeyException();
         }
         String requestHash = fingerprint(request);
-        jdbc.query("SELECT set_config('lock_timeout', ?, true)", result -> { result.next(); return null; }, lockTimeout);
+        PostgresLockTimeouts.configureLocalTimeout(jdbc, lockTimeout);
         try {
             jdbc.query("SELECT pg_advisory_xact_lock(?)", result -> { result.next(); return null; },
                     advisoryKey(establishmentId, key));
         } catch (DataAccessException exception) {
-            if (isPostgresLockTimeout(exception)) throw new WalletLockTimeoutException();
+            if (PostgresLockTimeouts.causedByLockTimeout(exception)) throw new WalletLockTimeoutException();
             throw exception;
         }
 
@@ -61,21 +63,22 @@ public class PurchaseService {
                 result -> result.next() ? result.getString("categoria") : null, establishmentId);
         if (establishmentCategory == null) throw new EstablishmentNotFoundException();
 
+        String walletCategory;
         try {
-            List<UUID> wallet = jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE",
-                    (result, row) -> result.getObject("id", UUID.class), request.carteiraId());
-            if (wallet.isEmpty()) throw new dev.jotape12.beneficios.wallet.WalletNotFoundException();
+            List<String> walletCategories = jdbc.query("SELECT categoria FROM carteira WHERE id = ? FOR UPDATE",
+                    (result, row) -> result.getString("categoria"), request.carteiraId());
+            if (walletCategories.isEmpty()) throw new dev.jotape12.beneficios.wallet.WalletNotFoundException();
+            walletCategory = walletCategories.get(0);
         } catch (DataAccessException exception) {
-            if (isPostgresLockTimeout(exception)) throw new WalletLockTimeoutException();
+            if (PostgresLockTimeouts.causedByLockTimeout(exception)) throw new WalletLockTimeoutException();
             throw exception;
         }
 
-        String walletCategory = jdbc.queryForObject("SELECT categoria FROM carteira WHERE id = ?", String.class,
-                request.carteiraId());
         if (!establishmentCategory.equals(walletCategory)) throw new PurchaseRejectedException();
-        long balance = jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') "
+        BigDecimal balanceTotal = jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') "
                         + "THEN valor_centavos WHEN tipo='DEBITO' THEN -valor_centavos ELSE 0 END),0) "
-                        + "FROM lancamento WHERE carteira_id = ?", Long.class, request.carteiraId());
+                        + "FROM lancamento WHERE carteira_id = ?", BigDecimal.class, request.carteiraId());
+        long balance = BalanceAmounts.exactLong(balanceTotal);
         if (request.valorCentavos() > balance) throw new PurchaseRejectedException();
 
         var inserted = jdbc.queryForObject("INSERT INTO lancamento "
@@ -115,12 +118,5 @@ public class PurchaseService {
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 indisponível", exception);
         }
-    }
-
-    private boolean isPostgresLockTimeout(Throwable failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sqlException && "55P03".equals(sqlException.getSQLState())) return true;
-        }
-        return false;
     }
 }
