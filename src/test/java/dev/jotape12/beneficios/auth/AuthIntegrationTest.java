@@ -1,6 +1,7 @@
 package dev.jotape12.beneficios.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -23,6 +24,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.crypto.spec.SecretKeySpec;
@@ -30,6 +35,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,6 +46,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -51,6 +61,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -64,6 +75,8 @@ class AuthIntegrationTest {
     private static final String TEST_JWT_SECRET = "test-only-secret-with-at-least-48-bytes-long-for-hmac";
     private static final String COLLABORATOR = "colaborador.demo@example.invalid";
     private static final String VALID_BODY = "{\"username\":\"" + COLLABORATOR + "\",\"password\":\"password\"}";
+    private static final UUID RH_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    private static final UUID ESTABLISHMENT_ID = UUID.fromString("00000000-0000-0000-0000-000000000003");
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -259,21 +272,297 @@ class AuthIntegrationTest {
     }
 
     @Test
+    void tokenWithoutUidReturns401InsteadOfFailingInBusinessEndpoint() throws Exception {
+        assertRejected(signedTokenWithoutUid(Instant.now()));
+    }
+
+    @Test
+    void tokenWithMalformedUidReturns401() throws Exception {
+        assertRejected(signedTokenWithUid("not-a-uuid", Instant.now()));
+    }
+
+    @Test
+    void validRhCreditIsAppendOnlyAndUpdatesBalanceByExactLongAmount() throws Exception {
+        UUID collaboratorId = createCollaborator();
+        UUID mealWallet = createWallet(collaboratorId, "REFEICAO");
+        UUID foodWallet = createWallet(collaboratorId, "ALIMENTACAO");
+        String rh = tokenFor("RH", RH_ID);
+
+        credit(rh, mealWallet, "50000").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.valorCentavos").value(50000));
+        credit(rh, mealWallet, "1").andExpect(status().isCreated());
+        credit(rh, foodWallet, "1").andExpect(status().isCreated());
+
+        http.perform(get("/carteiras/me/saldo").header("Authorization", "Bearer " + tokenFor("COLABORADOR", collaboratorId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].carteiraId").exists())
+                .andExpect(jsonPath("$[0].saldoCentavos").exists());
+        assertThat(balance(mealWallet)).isEqualTo(50001L);
+        assertThat(balance(foodWallet)).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'CREDITO'",
+                Integer.class, mealWallet)).isEqualTo(2);
+    }
+
+    @Test
+    void creditRejectsInvalidNumericRepresentationsWithoutChangingLedger() throws Exception {
+        UUID wallet = createWallet(createCollaborator(), "REFEICAO");
+        String rh = tokenFor("RH", RH_ID);
+        List<String> invalidBodies = List.of(
+                "{\"valorCentavos\":0}", "{\"valorCentavos\":-1}", "{\"valorCentavos\":-50000}",
+                "{\"valorCentavos\":null}", "{\"valorCentavos\":10.50}", "{\"valorCentavos\":\"500\"}",
+                "{\"valorCentavos\":9223372036854775808}");
+
+        for (String body : invalidBodies) {
+            http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", "Bearer " + rh)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
+                .isZero();
+    }
+
+    @Test
+    void creditReturnsNotFoundForMissingWalletAndBadRequestForMalformedId() throws Exception {
+        String rh = tokenFor("RH", RH_ID);
+        http.perform(post("/carteiras/{id}/creditos", UUID.randomUUID()).header("Authorization", "Bearer " + rh)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        http.perform(post("/carteiras/not-a-uuid/creditos").header("Authorization", "Bearer " + rh)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void onlyRhCanCreditAndWrongProfilesCannotProbeWalletExistence() throws Exception {
+        UUID collaboratorId = createCollaborator();
+        UUID wallet = createWallet(collaboratorId, "REFEICAO");
+        for (String token : List.of(tokenFor("COLABORADOR", collaboratorId),
+                tokenFor("ESTABELECIMENTO", ESTABLISHMENT_ID))) {
+            http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                    .andExpect(status().isForbidden())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+            http.perform(post("/carteiras/{id}/creditos", UUID.randomUUID()).header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                    .andExpect(status().isForbidden());
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
+                .isZero();
+    }
+
+    @Test
+    void creditRequiresValidAuthenticationBeforeWalletOrBodyValidation() throws Exception {
+        for (String walletId : List.of(UUID.randomUUID().toString(), "not-a-uuid")) {
+            http.perform(post("/carteiras/{id}/creditos", walletId)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":0}"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        }
+        http.perform(post("/carteiras/{id}/creditos", UUID.randomUUID())
+                        .header("Authorization", "Bearer not.a.jwt")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void balanceUsesUidOwnsOnlyAndSafelyConvertsPostgresNumericSumToLong() throws Exception {
+        UUID collaboratorId = createCollaborator();
+        UUID otherCollaboratorId = createCollaborator();
+        UUID ownWallet = createWallet(collaboratorId, "REFEICAO");
+        UUID ownEmptyWallet = createWallet(collaboratorId, "ALIMENTACAO");
+        UUID otherWallet = createWallet(otherCollaboratorId, "REFEICAO");
+        String rh = tokenFor("RH", RH_ID);
+        credit(rh, ownWallet, "2000000000").andExpect(status().isCreated());
+        credit(rh, ownWallet, "2000000000").andExpect(status().isCreated());
+        insertLedger(ownWallet, "DEBITO", 100L, null, Instant.parse("2026-01-01T00:00:00Z"));
+        insertLedger(ownWallet, "ESTORNO", 50L, null, Instant.parse("2026-01-01T00:00:01Z"));
+        credit(rh, otherWallet, "700").andExpect(status().isCreated());
+
+        MvcResult response = http.perform(get("/carteiras/me/saldo")
+                        .header("Authorization", "Bearer " + tokenFor("COLABORADOR", collaboratorId)))
+                .andExpect(status().isOk()).andReturn();
+        List<?> returnedBalances = com.jayway.jsonpath.JsonPath.read(
+                response.getResponse().getContentAsString(), "$[*].saldoCentavos");
+        List<Long> balancesAsLongs = returnedBalances.stream()
+                .map(Number.class::cast).map(Number::longValue).toList();
+        assertThat(balancesAsLongs).containsExactlyInAnyOrder(3_999_999_950L, 0L);
+        assertThat(balance(ownWallet)).isEqualTo(3_999_999_950L);
+        assertThat(balance(ownEmptyWallet)).isZero();
+
+        http.perform(get("/carteiras/me/saldo")
+                        .header("Authorization", "Bearer " + tokenFor("COLABORADOR", otherCollaboratorId)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].saldoCentavos").value(700));
+    }
+
+    @Test
+    void balanceAndStatementRequireCollaboratorRoleAndStatementIsPagedStableAndIsolated() throws Exception {
+        UUID collaboratorId = createCollaborator();
+        UUID otherCollaboratorId = createCollaborator();
+        UUID ownWallet = createWallet(collaboratorId, "REFEICAO");
+        UUID otherWallet = createWallet(otherCollaboratorId, "REFEICAO");
+        Instant sameTimestamp = Instant.parse("2026-02-03T04:05:06Z");
+        List<Long> insertedIds = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            insertedIds.add(insertLedger(ownWallet, "CREDITO", i + 1L, null, sameTimestamp));
+        }
+        insertLedger(otherWallet, "CREDITO", 99L, null, sameTimestamp.plusSeconds(1));
+        String collaborator = "Bearer " + tokenFor("COLABORADOR", collaboratorId);
+
+        MvcResult defaultPage = http.perform(get("/carteiras/me/extrato").header("Authorization", collaborator))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(25))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(20)).andReturn();
+        MvcResult page0 = http.perform(get("/carteiras/me/extrato?page=0&size=10").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(25))
+                .andExpect(jsonPath("$.totalPages").value(3)).andExpect(jsonPath("$.content.length()").value(10)).andReturn();
+        MvcResult page1 = http.perform(get("/carteiras/me/extrato?page=1&size=10").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(10)).andReturn();
+        MvcResult page2 = http.perform(get("/carteiras/me/extrato?page=2&size=10").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(5)).andReturn();
+        List<Long> allPagedIds = new ArrayList<>();
+        for (MvcResult pageResult : List.of(page0, page1, page2)) {
+            List<?> pageIds = com.jayway.jsonpath.JsonPath.read(
+                    pageResult.getResponse().getContentAsString(), "$.content[*].id");
+            pageIds.stream().map(Number.class::cast).map(Number::longValue).forEach(allPagedIds::add);
+        }
+        List<Long> expectedIds = new ArrayList<>(insertedIds);
+        Collections.reverse(expectedIds);
+        assertThat(allPagedIds).hasSize(25).doesNotHaveDuplicates().containsExactlyElementsOf(expectedIds);
+        assertThat(defaultPage.getResponse().getContentAsString()).doesNotContain(otherWallet.toString());
+        http.perform(get("/carteiras/me/extrato?page=10&size=10").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").isEmpty());
+        for (String query : List.of("page=-1", "size=0", "size=-5", "page=abc", "size=101", "size=1000")) {
+            http.perform(get("/carteiras/me/extrato?" + query).header("Authorization", collaborator))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        }
+        http.perform(get("/carteiras/me/extrato?size=100").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(25));
+        http.perform(get("/carteiras/me/extrato?size=1").header("Authorization", collaborator))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.totalPages").value(25));
+        http.perform(get("/carteiras/me/saldo").header("Authorization", "Bearer " + tokenFor("RH", RH_ID)))
+                .andExpect(status().isForbidden());
+        http.perform(get("/carteiras/me/extrato").header("Authorization", "Bearer " + tokenFor("ESTABELECIMENTO", ESTABLISHMENT_ID)))
+                .andExpect(status().isForbidden());
+        http.perform(get("/carteiras/me/extrato"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void emptyCollaboratorHasEmptyBalanceAndStatementAndLedgerRowsCannotBeUpdatedOrDeleted() throws Exception {
+        UUID emptyCollaboratorId = createCollaborator();
+        String token = "Bearer " + tokenFor("COLABORADOR", emptyCollaboratorId);
+        http.perform(get("/carteiras/me/saldo").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        http.perform(get("/carteiras/me/extrato").header("Authorization", token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        UUID wallet = createWallet(createCollaborator(), "REFEICAO");
+        long entryId = insertLedger(wallet, "CREDITO", 1L, null, Instant.now());
+        assertThatThrownBy(() -> jdbc.update("UPDATE lancamento SET valor_centavos = 2 WHERE id = ?", entryId))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM lancamento WHERE id = ?", entryId))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("INSERT INTO lancamento (carteira_id, tipo, valor_centavos) "
+                + "VALUES (?, 'CREDITO', 0)", wallet)).isInstanceOf(DataAccessException.class);
+        assertThat(jdbc.queryForObject("SELECT valor_centavos FROM lancamento WHERE id = ?", Long.class, entryId))
+                .isEqualTo(1L);
+    }
+
+    @Test
+    void concurrentRhCreditsOnOneWalletRemainAdditive() throws Exception {
+        UUID wallet = createWallet(createCollaborator(), "REFEICAO");
+        String bearer = "Bearer " + tokenFor("RH", RH_ID);
+        ExecutorService pool = Executors.newFixedThreadPool(10);
+        try {
+            List<Callable<Integer>> requests = new ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                requests.add(() -> {
+                    HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                                    + "/carteiras/" + wallet + "/creditos"))
+                            .header("Authorization", bearer).header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"valorCentavos\":1}"))
+                            .build();
+                    return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+                });
+            }
+            List<Future<Integer>> results = pool.invokeAll(requests);
+            for (Future<Integer> result : results) {
+                assertThat(result.get()).isEqualTo(201);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(balance(wallet)).isEqualTo(10L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'CREDITO'",
+                Integer.class, wallet)).isEqualTo(10);
+    }
+
+    @Test
     void blankOrUnknownProfileReturns401() throws Exception {
         Instant now = Instant.now();
         assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, " ", now, now.plusSeconds(3600), true, true));
         assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, "UNKNOWN", now, now.plusSeconds(3600), true, true));
         assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, "COLABORADOR", now, null, true, false));
-        assertRejected(signedNullIatToken(now));
-        assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, " ", now, now.plusSeconds(3600), true, true));
-        assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, "UNKNOWN", now, now.plusSeconds(3600), true, true));
     }
 
     @Test
     void localSeedIsRepeatableAndDoesNotOccupyVersionTwo() {
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_user", Integer.class)).isEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM app_user WHERE id IN "
+                + "('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', "
+                + "'00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004')",
+                Integer.class)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM carteira WHERE id IN "
+                + "('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')",
+                Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns "
+                + "WHERE table_name = 'carteira' AND column_name = 'saldo'", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE description = 'seed local users'",
                 String.class)).isNull();
+    }
+
+    private ResultActions credit(String bearerToken, UUID walletId, String amountJson) throws Exception {
+        return http.perform(post("/carteiras/{id}/creditos", walletId)
+                .header("Authorization", "Bearer " + bearerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"valorCentavos\":" + amountJson + "}"));
+    }
+
+    private UUID createWallet(UUID ownerId, String category) {
+        UUID walletId = UUID.randomUUID();
+        jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, ?)",
+                walletId, ownerId, category);
+        return walletId;
+    }
+
+    private UUID createCollaborator() {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user (id, username, password_hash, profile, enabled) "
+                        + "VALUES (?, ?, ?, 'COLABORADOR', TRUE)",
+                id, "test-" + id + "@example.invalid", "$2a$10$NoqbWqVK.d/rrZbUpI9FAeIDqPKj8EOQsxvF42uHDZ.iinSvdTmNO");
+        return id;
+    }
+
+    private long insertLedger(UUID walletId, String type, long amount, UUID establishmentId, Instant createdAt) {
+        return jdbc.queryForObject("INSERT INTO lancamento "
+                        + "(carteira_id, estabelecimento_id, tipo, valor_centavos, criado_em) "
+                        + "VALUES (?, ?, ?, ?, ?) RETURNING id",
+                Long.class, walletId, establishmentId, type, amount, java.sql.Timestamp.from(createdAt));
+    }
+
+    private long balance(UUID walletId) {
+        java.math.BigDecimal result = jdbc.queryForObject("SELECT COALESCE(SUM(CASE "
+                        + "WHEN tipo IN ('CREDITO', 'ESTORNO') THEN valor_centavos "
+                        + "WHEN tipo = 'DEBITO' THEN -valor_centavos ELSE 0 END), 0) "
+                        + "FROM lancamento WHERE carteira_id = ?",
+                java.math.BigDecimal.class, walletId);
+        return result.longValueExact();
     }
 
     private void assertRejected(String token) throws Exception {
@@ -285,6 +574,15 @@ class AuthIntegrationTest {
 
     private String token(String profile, Instant issuedAt, Instant expiresAt) {
         return encode(jwtEncoder, MacAlgorithm.HS256, profile, issuedAt, expiresAt, true, true);
+    }
+
+    private String tokenFor(String profile, UUID userId) {
+        Instant now = Instant.now();
+        JwtClaimsSet claims = JwtClaimsSet.builder().issuer("beneficios-api")
+                .subject("token.test@example.invalid").issuedAt(now).expiresAt(now.plusSeconds(3600))
+                .claim("perfil", profile).claim("uid", userId.toString()).build();
+        return jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims))
+                .getTokenValue();
     }
 
     private String encode(JwtEncoder encoder, MacAlgorithm algorithm, String profile, Instant issuedAt,
@@ -300,6 +598,24 @@ class AuthIntegrationTest {
     private String signedNullIatToken(Instant now) throws Exception {
         String claims = "{\"iss\":\"beneficios-api\",\"sub\":\"token.test@example.invalid\",\"iat\":null,\"exp\":"
                 + now.plusSeconds(3600).getEpochSecond() + ",\"perfil\":\"COLABORADOR\",\"uid\":\"00000000-0000-0000-0000-000000000002\"}";
+        JWSObject token = new JWSObject(new JWSHeader(JWSAlgorithm.HS256), new Payload(claims));
+        token.sign(new MACSigner(TEST_JWT_SECRET.getBytes(StandardCharsets.UTF_8)));
+        return token.serialize();
+    }
+
+    private String signedTokenWithoutUid(Instant now) throws Exception {
+        String claims = "{\"iss\":\"beneficios-api\",\"sub\":\"token.test@example.invalid\",\"iat\":"
+                + now.getEpochSecond() + ",\"exp\":" + now.plusSeconds(3600).getEpochSecond()
+                + ",\"perfil\":\"COLABORADOR\"}";
+        JWSObject token = new JWSObject(new JWSHeader(JWSAlgorithm.HS256), new Payload(claims));
+        token.sign(new MACSigner(TEST_JWT_SECRET.getBytes(StandardCharsets.UTF_8)));
+        return token.serialize();
+    }
+
+    private String signedTokenWithUid(String uid, Instant now) throws Exception {
+        String claims = "{\"iss\":\"beneficios-api\",\"sub\":\"token.test@example.invalid\",\"iat\":"
+                + now.getEpochSecond() + ",\"exp\":" + now.plusSeconds(3600).getEpochSecond()
+                + ",\"perfil\":\"COLABORADOR\",\"uid\":\"" + uid + "\"}";
         JWSObject token = new JWSObject(new JWSHeader(JWSAlgorithm.HS256), new Payload(claims));
         token.sign(new MACSigner(TEST_JWT_SECRET.getBytes(StandardCharsets.UTF_8)));
         return token.serialize();

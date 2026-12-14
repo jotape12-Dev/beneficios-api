@@ -13,6 +13,10 @@ spring:
     enabled: true
   jackson:
     default-property-inclusion: non_null
+    deserialization:
+      accept-float-as-int: false
+    mapper:
+      allow-coercion-of-scalars: false
 
 server:
   port: ${SERVER_PORT:8080}

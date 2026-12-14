@@ -5,6 +5,7 @@ import dev.jotape12.beneficios.user.UserProfile;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
@@ -70,6 +71,17 @@ public class JwtConfiguration {
                 UserProfile.valueOf(profile);
             } catch (IllegalArgumentException exception) {
                 throw new BadJwtException("Claim perfil inválida", exception);
+            }
+            Object uidClaim = claims.get("uid");
+            if (!(uidClaim instanceof String uid)) {
+                throw new BadJwtException("Claim uid inválida");
+            }
+            try {
+                if (!UUID.fromString(uid).toString().equalsIgnoreCase(uid)) {
+                    throw new BadJwtException("Claim uid inválida");
+                }
+            } catch (IllegalArgumentException exception) {
+                throw new BadJwtException("Claim uid inválida", exception);
             }
             return defaults.convert(claims);
         };

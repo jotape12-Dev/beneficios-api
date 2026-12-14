@@ -1,6 +1,9 @@
 package dev.jotape12.beneficios.api;
 
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
+import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
+import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
+import dev.jotape12.beneficios.wallet.WalletNotFoundException;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpHeaders;
@@ -20,6 +23,21 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidCredentialsException.class)
     ResponseEntity<ProblemDetail> handleInvalidCredentials(InvalidCredentialsException exception) {
         return problem(HttpStatus.UNAUTHORIZED, exception.getMessage());
+    }
+
+    @ExceptionHandler(WalletNotFoundException.class)
+    ResponseEntity<ProblemDetail> handleWalletNotFound(WalletNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Carteira não encontrada");
+    }
+
+    @ExceptionHandler(InvalidPageRequestException.class)
+    ResponseEntity<ProblemDetail> handleInvalidPageRequest(InvalidPageRequestException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Parâmetros de paginação inválidos");
+    }
+
+    @ExceptionHandler(InvalidCreditAmountException.class)
+    ResponseEntity<ProblemDetail> handleInvalidCreditAmount(InvalidCreditAmountException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "valorCentavos deve ser maior que zero");
     }
 
     @Override
