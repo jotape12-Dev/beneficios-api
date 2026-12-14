@@ -11,6 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import dev.jotape12.beneficios.user.UserProfile;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +26,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -60,6 +69,7 @@ class ReversalIntegrationTest {
     @Autowired MockMvc http;
     @Autowired JwtEncoder jwtEncoder;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void createTestWallet() {
@@ -85,10 +95,6 @@ class ReversalIntegrationTest {
         assertThat(ledgerType(purchaseId)).isEqualTo("DEBITO");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE lancamento_estornado_id = ?",
                 Integer.class, purchaseId)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
-                + "WHERE c.relname = 'uq_lancamento_estornado_id' AND i.indisunique AND i.indpred IS NOT NULL",
-                Integer.class)).isEqualTo(1);
-
         http.perform(get("/carteiras/me/extrato").header("Authorization", bearer(token(UserProfile.COLABORADOR, COLLABORATOR))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].id").value(reversalId))
@@ -100,6 +106,9 @@ class ReversalIntegrationTest {
                 + "VALUES (?, ?, 'ESTORNO', 3000, ?)", wallet, ESTABLISHMENT, purchaseId))
                 .isInstanceOf(DataAccessException.class)
                 .satisfies(failure -> assertThat(deepestMessage(failure)).contains("uq_lancamento_estornado_id"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+                + "WHERE c.relname = 'uq_lancamento_estornado_id' AND i.indisunique AND i.indpred IS NOT NULL",
+                Integer.class)).isEqualTo(1);
     }
 
     @Test
@@ -150,10 +159,11 @@ class ReversalIntegrationTest {
     @Test
     void reversalDoesNotRevalidateCurrentEstablishmentCategory() throws Exception {
         credit(wallet, 500);
-        long purchaseId = number(purchase(ESTABLISHMENT, wallet, 200, "category-changed-after-purchase"), "$.lancamentoId");
-        jdbc.update("UPDATE estabelecimento SET categoria = 'ALIMENTACAO' WHERE id = ?", ESTABLISHMENT);
+        UUID establishment = createEstablishment("REFEICAO");
+        long purchaseId = number(purchase(establishment, wallet, 200, "category-changed-after-purchase"), "$.lancamentoId");
+        jdbc.update("UPDATE estabelecimento SET categoria = 'ALIMENTACAO' WHERE id = ?", establishment);
 
-        reverse(ESTABLISHMENT, purchaseId).andExpect(status().isCreated());
+        reverse(establishment, purchaseId).andExpect(status().isCreated());
         assertThat(balance(wallet)).isEqualTo(500);
     }
 
@@ -165,6 +175,11 @@ class ReversalIntegrationTest {
                 .andExpect(jsonPath("$.detail").value("Autenticação necessária"));
         http.perform(post("/compras/{id}/estorno", 999_999L)
                         .header("Authorization", bearer(token(UserProfile.RH, UUID.randomUUID()))))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Acesso negado"));
+        http.perform(post("/compras/{id}/estorno", 999_999L)
+                        .header("Authorization", bearer(token(UserProfile.COLABORADOR, COLLABORATOR))))
                 .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.detail").value("Acesso negado"));
@@ -184,6 +199,10 @@ class ReversalIntegrationTest {
 
         credit(wallet, 1_000);
         long purchaseId = number(purchase(ESTABLISHMENT, wallet, 250, "ownership-order"), "$.lancamentoId");
+        reverse(UUID.randomUUID(), purchaseId)
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Compra não encontrada"));
         UUID sameCategoryEstablishment = createEstablishment("REFEICAO");
         reverse(sameCategoryEstablishment, purchaseId)
                 .andExpect(status().isForbidden())
@@ -203,6 +222,173 @@ class ReversalIntegrationTest {
         reverse(ESTABLISHMENT, purchaseId)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value("Compra já estornada"));
+    }
+
+    @Test
+    void tenConcurrentReversalsReturnOneCreatedAndNineConflicts() throws Exception {
+        credit(wallet, 1_000);
+        long purchaseId = number(purchase(ESTABLISHMENT, wallet, 400, "reverse-concurrency"), "$.lancamentoId");
+        int requestCount = 10;
+        CountDownLatch ready = new CountDownLatch(requestCount);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        List<Future<Integer>> results = new ArrayList<>();
+        try {
+            for (int index = 0; index < requestCount; index++) {
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    return reverse(ESTABLISHMENT, purchaseId).andReturn().getResponse().getStatus();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> result : results) statuses.add(result.get(20, TimeUnit.SECONDS));
+            assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409, 409, 409, 409, 409, 409, 409);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE lancamento_estornado_id = ?",
+                Integer.class, purchaseId)).isEqualTo(1);
+        assertThat(balance(wallet)).isEqualTo(1_000);
+    }
+
+    @Test
+    void reversalReturns503WhenWalletIsHeldForShare() throws Exception {
+        credit(wallet, 100);
+        long purchaseId = number(purchase(ESTABLISHMENT, wallet, 20, "reversal-share-lock"), "$.lancamentoId");
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            jdbc.query("SELECT id FROM carteira WHERE id = ? FOR SHARE", result -> {
+                result.next();
+                acquired.countDown();
+            }, wallet);
+            try {
+                if (!release.await(8, TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+        }));
+        try {
+            assertThat(acquired.await(5, TimeUnit.SECONDS)).isTrue();
+            reverse(ESTABLISHMENT, purchaseId)
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail").value("Operação temporariamente ocupada; tente novamente."));
+        } finally {
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE lancamento_estornado_id = ?",
+                Integer.class, purchaseId)).isZero();
+    }
+
+    @Test
+    void postLockRecheckFindsConcurrentReversalWithoutUniqueIndex() throws Exception {
+        credit(wallet, 1_000);
+        long purchaseId = number(purchase(ESTABLISHMENT, wallet, 400, "reversal-recheck-lock"), "$.lancamentoId");
+        jdbc.execute("DROP INDEX uq_lancamento_estornado_id");
+        CountDownLatch reversalInserted = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE", result -> { result.next(); }, wallet);
+            jdbc.update("INSERT INTO lancamento (carteira_id, estabelecimento_id, tipo, valor_centavos, lancamento_estornado_id) "
+                    + "VALUES (?, ?, 'ESTORNO', 400, ?)", wallet, ESTABLISHMENT, purchaseId);
+            reversalInserted.countDown();
+            try {
+                if (!releaseHolder.await(8, TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+        }));
+        try {
+            assertThat(reversalInserted.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<MvcResult> request = executor.submit(() -> reverse(ESTABLISHMENT, purchaseId).andReturn());
+            assertThat(awaitBlockedSql("FROM carteira", "FOR UPDATE")).isTrue();
+            releaseHolder.countDown();
+            assertThat(request.get(8, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(409);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE lancamento_estornado_id = ?",
+                    Integer.class, purchaseId)).isEqualTo(1);
+        } finally {
+            releaseHolder.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            executor.shutdownNow();
+            Integer duplicateReversalCount = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT lancamento_estornado_id "
+                    + "FROM lancamento WHERE lancamento_estornado_id IS NOT NULL GROUP BY lancamento_estornado_id "
+                    + "HAVING COUNT(*) > 1) duplicates", Integer.class);
+            if (duplicateReversalCount == 0) {
+                jdbc.execute("CREATE UNIQUE INDEX uq_lancamento_estornado_id ON lancamento (lancamento_estornado_id) "
+                        + "WHERE lancamento_estornado_id IS NOT NULL");
+            }
+        }
+    }
+
+    @Test
+    void concurrentPurchaseReversalAndCreditCompleteWithExactBalance() throws Exception {
+        credit(wallet, 5_000);
+        long purchaseToReverse = number(purchase(ESTABLISHMENT, wallet, 500, "mix-original-purchase"), "$.lancamentoId");
+        String establishmentToken = bearer(token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT));
+        String rhToken = bearer(token(UserProfile.RH, UUID.randomUUID()));
+        CountDownLatch ready = new CountDownLatch(3);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        List<Future<Integer>> results = new ArrayList<>();
+        try {
+            results.add(executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                return http.perform(post("/compras").header("Authorization", establishmentToken)
+                        .header("Idempotency-Key", "mix-concurrent-purchase").contentType(MediaType.APPLICATION_JSON)
+                        .content(purchaseBody(wallet, 1_500))).andReturn().getResponse().getStatus();
+            }));
+            results.add(executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                return reverse(ESTABLISHMENT, purchaseToReverse).andReturn().getResponse().getStatus();
+            }));
+            results.add(executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                return http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", rhToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":700}"))
+                        .andReturn().getResponse().getStatus();
+            }));
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> result : results) statuses.add(result.get(15, TimeUnit.SECONDS));
+            assertThat(statuses).containsExactlyInAnyOrder(201, 201, 201);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(balance(wallet)).isEqualTo(4_200);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'DEBITO'",
+                Integer.class, wallet)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'ESTORNO'",
+                Integer.class, wallet)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'CREDITO'",
+                Integer.class, wallet)).isEqualTo(2);
+    }
+
+    private boolean awaitBlockedSql(String queryFragment, String secondFragment) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            List<String> blockedQueries = jdbc.query("SELECT query FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+                            + "AND wait_event_type = 'Lock' AND query ILIKE ?",
+                    (result, row) -> result.getString("query"), "%" + queryFragment + "%");
+            if (blockedQueries.stream().anyMatch(query -> secondFragment == null || query.contains(secondFragment))) return true;
+            Thread.sleep(20);
+        }
+        return false;
     }
 
     private MvcResult purchase(UUID establishmentId, UUID walletId, long amount, String key) throws Exception {

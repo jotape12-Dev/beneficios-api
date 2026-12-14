@@ -66,7 +66,7 @@ class PurchaseIntegrationTest {
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> SECRET);
         registry.add("app.wallet.lock-timeout", () -> "2s");
-        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "20");
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "30");
     }
 
     @Autowired MockMvc http;
@@ -399,6 +399,97 @@ class PurchaseIntegrationTest {
             executor.shutdownNow();
         }
         assertThat(debitCount(wallet)).isEqualTo(1);
+    }
+
+    @Test
+    void twentyConcurrentPurchasesWithBalanceForFiveYieldFiveSuccessesAndNoNegativeBalance() throws Exception {
+        int requestCount = 20;
+        credit(wallet, 500);
+        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+        CountDownLatch ready = new CountDownLatch(requestCount);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        List<Future<org.springframework.test.web.servlet.MvcResult>> results = new ArrayList<>();
+        try {
+            for (int index = 0; index < requestCount; index++) {
+                int requestNumber = index;
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    return http.perform(post("/compras").header("Authorization", bearer(token))
+                            .header("Idempotency-Key", "limited-balance-" + requestNumber)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}")).andReturn();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            int created = 0;
+            int rejected = 0;
+            for (Future<org.springframework.test.web.servlet.MvcResult> result : results) {
+                int responseStatus = result.get(20, TimeUnit.SECONDS).getResponse().getStatus();
+                if (responseStatus == 201) created++;
+                else if (responseStatus == 422) rejected++;
+                else throw new AssertionError("unexpected HTTP status: " + responseStatus);
+                assertThat(balance(wallet)).isGreaterThanOrEqualTo(0);
+            }
+            assertThat(created).isEqualTo(5);
+            assertThat(rejected).isEqualTo(15);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(debitCount(wallet)).isEqualTo(5);
+        assertThat(balance(wallet)).isZero();
+    }
+
+    @Test
+    void sameKeyOnDifferentWalletsOfSameEstablishmentConflictsAndLeavesLoserIntact() throws Exception {
+        UUID otherWallet = UUID.randomUUID();
+        jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, 'REFEICAO')", otherWallet, COLLABORATOR);
+        credit(wallet, 100);
+        credit(otherWallet, 100);
+        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        List<Future<org.springframework.test.web.servlet.MvcResult>> results = new ArrayList<>();
+        try {
+            for (UUID requestedWallet : new UUID[] {wallet, otherWallet}) {
+                results.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    return http.perform(post("/compras").header("Authorization", bearer(token))
+                            .header("Idempotency-Key", "same-key-different-wallet")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"carteiraId\":\"" + requestedWallet + "\",\"valorCentavos\":100}")).andReturn();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<org.springframework.test.web.servlet.MvcResult> responses = new ArrayList<>();
+            for (Future<org.springframework.test.web.servlet.MvcResult> result : results) {
+                responses.add(result.get(15, TimeUnit.SECONDS));
+            }
+            assertThat(responses.stream().map(result -> result.getResponse().getStatus()).toList())
+                    .containsExactlyInAnyOrder(201, 409);
+            org.springframework.test.web.servlet.MvcResult successful = responses.stream()
+                    .filter(result -> result.getResponse().getStatus() == 201).findFirst().orElseThrow();
+            String successfulSnapshot = successful.getResponse().getContentAsString();
+            if (successfulSnapshot.contains(wallet.toString())) {
+                assertThat(balance(wallet)).isZero();
+                assertThat(balance(otherWallet)).isEqualTo(100);
+            } else {
+                assertThat(successfulSnapshot).contains(otherWallet.toString());
+                assertThat(balance(otherWallet)).isZero();
+                assertThat(balance(wallet)).isEqualTo(100);
+            }
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+        assertThat(debitCount(wallet) + debitCount(otherWallet)).isEqualTo(1);
+        assertThat(balance(wallet) + balance(otherWallet)).isEqualTo(100);
     }
 
     @Test

@@ -38,6 +38,9 @@ public class ReversalTransactionService {
 
         PurchaseForReversal purchase = purchases.get(0);
         if (!"DEBITO".equals(purchase.tipo())) throw new ReversalInvalidTypeException();
+        List<UUID> linkedEstablishments = jdbc.query("SELECT id FROM estabelecimento WHERE id = ?",
+                (result, row) -> result.getObject("id", UUID.class), establishmentId);
+        if (linkedEstablishments.isEmpty()) throw new ReversalNotFoundException();
         if (!establishmentId.equals(purchase.estabelecimentoId())) throw new ReversalForbiddenException();
 
         PostgresLockTimeouts.configureLocalTimeout(jdbc, lockTimeout);
