@@ -14,7 +14,7 @@ Para executar os testes: `./mvnw verify`. Os testes de integração iniciam Post
 
 ## Login
 
-`POST /auth/login` recebe `{"username":"colaborador.demo@example.invalid","password":"password"}` e retorna `accessToken`, `tokenType` e `expiresAt`. O JWT usa HS256, expira em uma hora e contém `sub`, `perfil` e `uid`. Configure `JWT_SECRET` com pelo menos 32 bytes UTF-8; a aplicação falha no boot se estiver ausente ou curto.
+`POST /auth/login` recebe `{"username":"colaborador.demo@example.invalid","password":"password"}` e retorna `accessToken`, `tokenType` e `expiresAt`. O JWT usa HS256, expira em uma hora e contém `sub`, `perfil` e `uid`; o decoder exige `exp` e `iat`, valida o emissor e usa tolerância de relógio zero. Configure `JWT_SECRET` com pelo menos 32 bytes UTF-8; a aplicação falha no boot se estiver ausente ou curto. O claim `perfil` é convertido em `ROLE_<perfil>`.
 
 ## Decisões e limites desta etapa
 
