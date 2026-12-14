@@ -1,6 +1,6 @@
 # Benefícios API
 
-API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.2 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
+API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 ## O que é e o que NÃO é
 
@@ -204,11 +204,12 @@ As decisões abaixo separam explicitamente o que já está implementado na `main
 
 ### Versão do Spring Boot e overrides de dependências — implementado
 
-- O parent Maven permanece fixado em **Spring Boot `4.0.2`** por requisito do briefing do projeto.
-- Para mitigar vulnerabilidades conhecidas sem alterar o parent `4.0.2`, três propriedades do BOM foram sobrescritas em `pom.xml`:
-  - `spring-security.version=7.0.9` (BOM padrão: `7.0.2`): mitiga `CVE-2026-22732` em `spring-security-web` (confirmado na GitHub Advisory API para `>=7.0.0 <7.0.4`).
-  - `postgresql.version=42.7.15` (BOM padrão: `42.7.9`): mitiga `CVE-2026-42198` (confirmado na GitHub Advisory API para `>=42.2.0 <42.7.11`) e vulnerabilidades adicionais reportadas como prováveis (`CVE-2026-54291`, `CVE-2026-134841`).
-  - `hibernate.version=7.2.26.Final` (BOM padrão: `7.2.1.Final`): mitiga vulnerabilidade reportada como provável em `hibernate-core` (`CVE-2026-133442`).
+- O briefing original fixava Spring Boot `4.0.2`; porém, o scan SCA automatizado com Trivy sobre os **100 pacotes Java** da imagem construída (`/app/app.jar`, no commit `c86e173`) revelou **84 vulnerabilidades** originadas do BOM `4.0.2` (`10 CRITICAL`, `32 HIGH`, `35 MEDIUM`, `7 LOW`, concentradas em `tomcat-embed-core 11.0.15`, `spring-webmvc 7.0.3`, `spring-boot 4.0.2`, `jackson 3.0.4/2.20.2` e `spring-data-commons 4.0.2`).
+- Por decisão explícita do usuário (exceção documentada ao briefing), o parent Maven foi atualizado para **Spring Boot `4.0.10`** (mesma linha `4.0.x`), elevando nativamente `tomcat` (`11.0.27`), `spring-framework` (`7.0.11`), `jackson` (`3.1.8` / `2.21.8`), `spring-security` (`7.0.9`, dispensando o override anterior), `logback` (`1.5.38`) e `log4j-api` (`2.25.5`).
+- Permanecem dois overrides por propriedade em `pom.xml`:
+  - `postgresql.version=42.7.15` (BOM `4.0.10` traz `42.7.14`): mantém a mitigação contra `CVE-2026-42198` (confirmado na GitHub Advisory API) e CVEs prováveis (`CVE-2026-54291`, `CVE-2026-134841`).
+  - `hibernate.version=7.2.26.Final` (BOM `4.0.10` traz `7.2.25.Final`): mantém a mitigação contra o CVE provável em `hibernate-core` (`CVE-2026-133442`).
+- No scan Trivy do CI após a atualização (`8dac450`, run `49386827847`), os **100 pacotes Java** analisados em `/app/app.jar` passaram a **0 vulnerabilidades** (`0 CRITICAL`, `0 HIGH`, `0 MEDIUM`, `0 LOW`).
 
 ## Limites conhecidos (lista honesta)
 
@@ -220,12 +221,13 @@ As decisões abaixo separam explicitamente o que já está implementado na `main
 - **Sem app mobile e sem infraestrutura distribuída**: apenas API REST monolítica com PostgreSQL (sem Kafka, Redis, rate limiting ou deploy/publicação de imagem no CI).
 - **Swagger UI e OpenAPI públicos**: `/v3/api-docs/**`, `/swagger-ui/**` e `/swagger-ui.html` ficam acessíveis sem autenticação em qualquer perfil (`permitAll()`), sem controle por perfil; `/v3/api-docs` também é usado no `HEALTHCHECK`. Aceito por se tratar de projeto de estudo e demonstração.
 - **Imagens base Docker sem digest fixado**: `eclipse-temurin:17-jdk`, `eclipse-temurin:17-jre` (`Dockerfile`) e `postgres:16-alpine` (`docker-compose.yml`) usam tags móveis em vez de digests `@sha256` imutáveis.
-- **Sem varredura SCA completa**: os overrides de `postgresql`, `hibernate` e `spring-security` cobrem achados específicos de revisão manual, mas nenhum scanner SCA automatizado (como Trivy, OWASP Dependency-Check ou Grype) foi executado sobre toda a árvore de dependências transitivas.
+- **Escopo do scan SCA no CI (`dependency-scan`)**: o Trivy roda de forma informativa (`exit-code: 0`, não bloqueia o build) sobre os **100 pacotes Java** de `/app/app.jar` (`vuln-type: library`, `Type == jar`, **0 achados** em `8dac450`), mas não inclui nem remedia pacotes de sistema operacional da imagem base Ubuntu (`eclipse-temurin:17-jre`) nem binários de sistema.
 - **Nada verificado em produção**: todas as validações ocorrem apenas em ambiente local e no GitHub Actions com dados fictícios.
 
 ## CI (GitHub Actions)
 
-O workflow [.github/workflows/ci.yml](.github/workflows/ci.yml) executa dois jobs em `ubuntu-latest`:
+O workflow [.github/workflows/ci.yml](.github/workflows/ci.yml) executa três jobs em `ubuntu-latest`:
 
 - `verify`: valida `docker info` (Testcontainers), `docker compose config --quiet` e executa `./mvnw --batch-mode --no-transfer-progress verify` com Java 17.
 - `compose-smoke`: sobe PostgreSQL e API com `docker compose up -d --build --wait` usando variáveis fictícias, verifica `GET /v3/api-docs` (`200`) e `POST /auth/login` com o seed local (checando o JWT retornado) e derruba tudo com `docker compose down -v`.
+- `dependency-scan`: constrói a imagem Docker e executa Trivy em modo informativo (`image` / `vuln-type: library`, `exit-code: 0`) publicando a tabela de vulnerabilidades das dependências Java efetivas no Job Summary.
