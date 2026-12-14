@@ -2,12 +2,14 @@ package dev.jotape12.beneficios.api;
 
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
 import java.nio.charset.StandardCharsets;
+import java.util.stream.Collectors;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -27,12 +29,24 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         if (body instanceof ProblemDetail problemDetail) {
             problem = problemDetail;
         } else {
-            problem = ProblemDetail.forStatusAndDetail(status, exception.getMessage());
+            problem = ProblemDetail.forStatus(status);
         }
+        problem.setDetail(safeDetail(exception));
         HttpHeaders responseHeaders = new HttpHeaders();
         responseHeaders.putAll(headers);
         responseHeaders.setContentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON, StandardCharsets.UTF_8));
         return super.handleExceptionInternal(exception, problem, responseHeaders, status, request);
+    }
+
+    private String safeDetail(Exception exception) {
+        if (exception instanceof MethodArgumentNotValidException validationException) {
+            String errors = validationException.getBindingResult().getFieldErrors().stream()
+                    .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                    .distinct()
+                    .collect(Collectors.joining("; "));
+            return errors.isBlank() ? "Corpo da requisição inválido." : "Corpo da requisição inválido: " + errors;
+        }
+        return "A requisição não pôde ser processada.";
     }
 
     private ResponseEntity<ProblemDetail> problem(HttpStatus status, String detail) {

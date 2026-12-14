@@ -100,11 +100,11 @@ class AuthIntegrationTest {
     @Test
     void wrongPasswordAndUnknownUsernameReturnIdenticalProblemDetails() throws Exception {
         MvcResult wrongPassword = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + COLLABORATOR + "\",\"password\":\"wrong\"}"))
+                        .content("{\"username\":\"" + COLLABORATOR + "\",\"password\":\"wrong-pass\"}"))
                 .andExpect(status().isUnauthorized()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(401)).andReturn();
         MvcResult unknownUser = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"missing@example.invalid\",\"password\":\"wrong\"}"))
+                        .content("{\"username\":\"missing@example.invalid\",\"password\":\"wrong-pass\"}"))
                 .andExpect(status().isUnauthorized()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(401)).andReturn();
 
@@ -122,12 +122,45 @@ class AuthIntegrationTest {
     }
 
     @Test
+    void shortPasswordValidationDoesNotExposeControllerSignatureOrRejectedValue() throws Exception {
+        String rejectedPassword = "segredo";
+        MvcResult result = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + COLLABORATOR + "\",\"password\":\""
+                                + rejectedPassword + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
+                        StandardCharsets.UTF_8)))
+                .andExpect(jsonPath("$.detail").exists()).andReturn();
+
+        String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("password");
+        assertThat(body).doesNotContain("AuthController", "rejected value", rejectedPassword);
+        assertThat(body).contains("deve conter ao menos 8 caracteres");
+    }
+
+    @Test
+    void missingPasswordValidationDoesNotExposeControllerSignatureOrRejectedValue() throws Exception {
+        MvcResult result = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + COLLABORATOR + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
+                        StandardCharsets.UTF_8)))
+                .andExpect(jsonPath("$.detail").exists()).andReturn();
+
+        String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("password");
+        assertThat(body).doesNotContain("AuthController", "rejected value");
+        assertThat(body).contains("não pode ficar em branco");
+    }
+
+    @Test
     void unsupportedContentTypeReturns415ProblemDetailWithoutSessionCookie() throws Exception {
         http.perform(post("/auth/login").contentType(MediaType.TEXT_PLAIN).content("hello"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
                         StandardCharsets.UTF_8)))
                 .andExpect(jsonPath("$.status").value(415))
+                .andExpect(jsonPath("$.detail").value("A requisição não pôde ser processada."))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
                         .doesNotExist("Set-Cookie"));
     }
