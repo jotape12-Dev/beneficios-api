@@ -406,17 +406,13 @@ class PurchaseIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM pg_constraint "
                 + "WHERE conrelid = 'compra_idempotencia'::regclass AND confrelid = 'lancamento'::regclass",
                 Integer.class)).isEqualTo(1);
-        credit(wallet, 10);
-        var purchase = http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT)))
-                        .header("Idempotency-Key", "constraint-fixture").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":1}"))
-                .andExpect(status().isCreated()).andReturn();
-        Number ledgerIdValue = com.jayway.jsonpath.JsonPath.read(purchase.getResponse().getContentAsString(), "$.lancamentoId");
-        long ledgerId = ledgerIdValue.longValue();
+        Long unreferencedLedgerId = jdbc.queryForObject("INSERT INTO lancamento (carteira_id, tipo, valor_centavos) "
+                + "VALUES (?, 'CREDITO', 10) RETURNING id", Long.class, wallet);
         assertThatThrownBy(() -> jdbc.update("INSERT INTO compra_idempotencia "
                 + "(estabelecimento_id,idempotency_key,hash_sha256,status_code,response_body,lancamento_id) "
-                + "VALUES (?, ' ', ?, 201, '{}', ?)", ESTABLISHMENT, "0".repeat(64), ledgerId))
-                .isInstanceOf(DataAccessException.class);
+                + "VALUES (?, ' ', ?, 201, '{}', ?)", ESTABLISHMENT, "0".repeat(64), unreferencedLedgerId))
+                .isInstanceOf(DataAccessException.class)
+                .satisfies(failure -> assertThat(deepestMessage(failure)).contains("chk_compra_idempotencia_key_not_blank"));
     }
 
     @Test
@@ -553,6 +549,12 @@ class PurchaseIntegrationTest {
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException(exception);
         }
+    }
+
+    private String deepestMessage(Throwable failure) {
+        Throwable root = failure;
+        while (root.getCause() != null) root = root.getCause();
+        return root.getMessage();
     }
 
     private void credit(UUID wallet, long amount) {

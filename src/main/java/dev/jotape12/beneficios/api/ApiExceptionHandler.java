@@ -5,6 +5,10 @@ import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
 import dev.jotape12.beneficios.purchase.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.purchase.PurchaseConflictException;
 import dev.jotape12.beneficios.purchase.PurchaseRejectedException;
+import dev.jotape12.beneficios.purchase.ReversalConflictException;
+import dev.jotape12.beneficios.purchase.ReversalForbiddenException;
+import dev.jotape12.beneficios.purchase.ReversalInvalidTypeException;
+import dev.jotape12.beneficios.purchase.ReversalNotFoundException;
 import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
 import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
@@ -53,6 +57,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(PurchaseRejectedException.class)
     ResponseEntity<ProblemDetail> handlePurchaseRejected(PurchaseRejectedException exception) {
         return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Compra incompatível com a categoria ou saldo disponível");
+    }
+
+    @ExceptionHandler(ReversalNotFoundException.class)
+    ResponseEntity<ProblemDetail> handleReversalNotFound(ReversalNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Compra não encontrada");
+    }
+
+    @ExceptionHandler(ReversalInvalidTypeException.class)
+    ResponseEntity<ProblemDetail> handleReversalInvalidType(ReversalInvalidTypeException exception) {
+        return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Somente lançamentos de compra podem ser estornados");
+    }
+
+    @ExceptionHandler(ReversalForbiddenException.class)
+    ResponseEntity<ProblemDetail> handleReversalForbidden(ReversalForbiddenException exception) {
+        return problem(HttpStatus.FORBIDDEN, "Acesso negado");
+    }
+
+    @ExceptionHandler(ReversalConflictException.class)
+    ResponseEntity<ProblemDetail> handleReversalConflict(ReversalConflictException exception) {
+        return problem(HttpStatus.CONFLICT, "Compra já estornada");
     }
 
     @ExceptionHandler(InvalidPageRequestException.class)

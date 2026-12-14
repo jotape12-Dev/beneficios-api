@@ -71,7 +71,7 @@ public class WalletService {
         Long total = jdbc.queryForObject("SELECT COUNT(*) FROM lancamento l "
                 + "JOIN carteira c ON c.id = l.carteira_id WHERE c.colaborador_id = ?", Long.class, ownerId);
         List<LedgerEntry> entries = jdbc.query("SELECT l.id, l.carteira_id, l.tipo, l.valor_centavos, "
-                        + "l.estabelecimento_id, l.criado_em FROM lancamento l "
+                        + "l.estabelecimento_id, l.lancamento_estornado_id, l.criado_em FROM lancamento l "
                         + "JOIN carteira c ON c.id = l.carteira_id WHERE c.colaborador_id = ? "
                         + "ORDER BY l.criado_em DESC, l.id DESC LIMIT ? OFFSET ?",
                 (result, row) -> mapLedgerEntry(result), ownerId, size, offset);
@@ -83,6 +83,7 @@ public class WalletService {
         OffsetDateTime createdAt = result.getObject("criado_em", OffsetDateTime.class);
         return new LedgerEntry(result.getLong("id"), result.getObject("carteira_id", UUID.class),
                 result.getString("tipo"), result.getLong("valor_centavos"),
-                result.getObject("estabelecimento_id", UUID.class), createdAt.toInstant());
+                result.getObject("estabelecimento_id", UUID.class), result.getObject("lancamento_estornado_id", Long.class),
+                createdAt.toInstant());
     }
 }
