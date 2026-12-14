@@ -9,7 +9,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -32,12 +31,19 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+/**
+ * Contract tests over real HTTP (Tomcat RANDOM_PORT) covering wire-level ProblemDetail
+ * headers (application/problem+json;charset=UTF-8) and $.detail sanitization across
+ * 400/401/403/404/409/422/503 without duplicating PurchaseIntegrationTest scenarios.
+ */
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("local")
@@ -55,8 +61,7 @@ class PurchaseContractTest {
         registry.add("DB_USERNAME", POSTGRES::getUsername);
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> SECRET);
-        registry.add("app.wallet.lock-timeout", () -> "5s");
-        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "20");
+        registry.add("app.wallet.lock-timeout", () -> "500ms");
     }
 
     @LocalServerPort
@@ -70,6 +75,9 @@ class PurchaseContractTest {
 
     @Autowired
     JsonMapper jsonMapper;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -85,142 +93,19 @@ class PurchaseContractTest {
     }
 
     @Test
-    void replayWithEquivalentReorderedAndReformattedJsonReturnsSameSnapshot() throws Exception {
-        credit(wallet, 10_000);
-        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
-        String key = "contract-canonical-" + UUID.randomUUID();
-
-        String originalJson = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":2500}";
-        HttpResponse<String> first = postPurchase(token, key, originalJson);
-        assertThat(first.statusCode()).isEqualTo(201);
-        String snapshot = first.body();
-
-        String reversedMultilineJson = "{\n  \"valorCentavos\" : 2500 ,\n\t\"carteiraId\" : \"" + wallet + "\"\n}";
-        HttpResponse<String> replayReversed = postPurchase(token, key, reversedMultilineJson);
-        assertThat(replayReversed.statusCode()).isEqualTo(201);
-        assertThat(replayReversed.body()).isEqualTo(snapshot);
-        assertThat(debitCount(wallet)).isEqualTo(1);
-        assertThat(balance(wallet)).isEqualTo(7_500);
-
-        credit(wallet, 500);
-        String compactReversedJson = "  {\"valorCentavos\":2500,\"carteiraId\":\"" + wallet + "\"}  ";
-        HttpResponse<String> replayAfterBalanceChange = postPurchase(token, key, compactReversedJson);
-        assertThat(replayAfterBalanceChange.statusCode()).isEqualTo(201);
-        assertThat(replayAfterBalanceChange.body()).isEqualTo(snapshot);
-        assertThat(debitCount(wallet)).isEqualTo(1);
-        assertThat(balance(wallet)).isEqualTo(8_000);
-    }
-
-    @Test
-    void concurrentIdempotencyRaceWithSameBodyDebitsOnceAndSharesSnapshot() throws Exception {
-        int concurrency = 10;
-        credit(wallet, 10_000);
-        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
-        String key = "contract-race-same-" + UUID.randomUUID();
-        String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":300}";
-
-        CountDownLatch ready = new CountDownLatch(concurrency);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(concurrency);
-        List<Future<HttpResponse<String>>> futures = new ArrayList<>();
-        try {
-            for (int i = 0; i < concurrency; i++) {
-                futures.add(pool.submit(() -> {
-                    ready.countDown();
-                    if (!start.await(10, TimeUnit.SECONDS)) {
-                        throw new IllegalStateException("start latch timeout");
-                    }
-                    return postPurchase(token, key, body);
-                }));
-            }
-            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
-
-            String snapshot = null;
-            for (Future<HttpResponse<String>> future : futures) {
-                HttpResponse<String> response = future.get(15, TimeUnit.SECONDS);
-                assertThat(response.statusCode()).isNotEqualTo(500);
-                assertThat(response.statusCode()).isEqualTo(201);
-                if (snapshot == null) {
-                    snapshot = response.body();
-                } else {
-                    assertThat(response.body()).isEqualTo(snapshot);
-                }
-            }
-        } finally {
-            start.countDown();
-            pool.shutdownNow();
-        }
-
-        assertThat(debitCount(wallet)).isEqualTo(1);
-        assertThat(balance(wallet)).isEqualTo(9_700);
-        assertThat(idempotencyRowCount(ESTABLISHMENT, key)).isEqualTo(1);
-    }
-
-    @Test
-    void concurrentIdempotencyRaceWithDifferentBodiesReturnsOne201AndOne409() throws Exception {
-        credit(wallet, 10_000);
-        String token = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
-        String key = "contract-race-conflict-" + UUID.randomUUID();
-
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        List<Future<HttpResponse<String>>> futures = new ArrayList<>();
-        try {
-            for (long amount : new long[] {100L, 250L}) {
-                String body = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":" + amount + "}";
-                futures.add(pool.submit(() -> {
-                    ready.countDown();
-                    if (!start.await(10, TimeUnit.SECONDS)) {
-                        throw new IllegalStateException("start latch timeout");
-                    }
-                    return postPurchase(token, key, body);
-                }));
-            }
-            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
-            start.countDown();
-
-            List<Integer> statuses = new ArrayList<>();
-            HttpResponse<String> conflictResponse = null;
-            for (Future<HttpResponse<String>> future : futures) {
-                HttpResponse<String> response = future.get(15, TimeUnit.SECONDS);
-                assertThat(response.statusCode()).isNotEqualTo(500);
-                statuses.add(response.statusCode());
-                if (response.statusCode() == 409) {
-                    conflictResponse = response;
-                }
-            }
-            assertThat(statuses).containsExactlyInAnyOrder(201, 409);
-            assertThat(conflictResponse).isNotNull();
-            assertSanitizedProblemDetail(conflictResponse, 409);
-        } finally {
-            start.countDown();
-            pool.shutdownNow();
-        }
-
-        assertThat(debitCount(wallet)).isEqualTo(1);
-        assertThat(idempotencyRowCount(ESTABLISHMENT, key)).isEqualTo(1);
-    }
-
-    @Test
-    void purchaseErrorsReturnProblemJsonUtf8WithSanitizedDetail() throws Exception {
+    void purchaseErrorMatrixReturnsProblemJsonUtf8WithSanitizedDetail() throws Exception {
         credit(wallet, 500);
         String estToken = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
         String validBody = "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":100}";
 
-        // 400: broken JSON
+        // 400: broken JSON, non-UUID carteiraId, invalid amounts, missing Idempotency-Key
         assertSanitizedProblemDetail(
                 postPurchase(estToken, "err-broken-json-" + UUID.randomUUID(), "{broken-json-payload"),
                 400, "broken-json-payload");
-
-        // 400: non-UUID carteiraId
         assertSanitizedProblemDetail(
                 postPurchase(estToken, "err-bad-uuid-" + UUID.randomUUID(),
                         "{\"carteiraId\":\"not-a-uuid-sentinel\",\"valorCentavos\":100}"),
                 400, "not-a-uuid-sentinel");
-
-        // 400: invalid amount (zero and negative)
         assertSanitizedProblemDetail(
                 postPurchase(estToken, "err-zero-amount-" + UUID.randomUUID(),
                         "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":0}"),
@@ -229,13 +114,9 @@ class PurchaseContractTest {
                 postPurchase(estToken, "err-neg-amount-" + UUID.randomUUID(),
                         "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":-42}"),
                 400);
+        assertSanitizedProblemDetail(postPurchase(estToken, null, validBody), 400);
 
-        // 400: missing Idempotency-Key
-        assertSanitizedProblemDetail(
-                postPurchase(estToken, null, validBody),
-                400);
-
-        // 401: missing token and malformed token
+        // 401: missing token and malformed Bearer token
         assertSanitizedProblemDetail(
                 postPurchase(null, "err-no-token-" + UUID.randomUUID(), validBody),
                 401);
@@ -268,13 +149,11 @@ class PurchaseContractTest {
                 postPurchase(estToken, conflictKey, "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":200}"),
                 409);
 
-        // 422: insufficient balance
+        // 422: insufficient balance and incompatible category
         assertSanitizedProblemDetail(
                 postPurchase(estToken, "err-422-balance-" + UUID.randomUUID(),
                         "{\"carteiraId\":\"" + wallet + "\",\"valorCentavos\":999999}"),
                 422);
-
-        // 422: incompatible category
         UUID foodWallet = UUID.randomUUID();
         jdbc.update("INSERT INTO carteira (id, colaborador_id, categoria) VALUES (?, ?, 'ALIMENTACAO')",
                 foodWallet, COLLABORATOR);
@@ -283,6 +162,39 @@ class PurchaseContractTest {
                 postPurchase(estToken, "err-422-category-" + UUID.randomUUID(),
                         "{\"carteiraId\":\"" + foodWallet + "\",\"valorCentavos\":100}"),
                 422);
+
+        // 503: lock timeout while wallet is held FOR SHARE
+        assertLockTimeoutProblemDetail(estToken, validBody);
+    }
+
+    private void assertLockTimeoutProblemDetail(String estToken, String validBody) throws Exception {
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(s -> {
+            jdbc.query("SELECT id FROM carteira WHERE id = ? FOR SHARE", rs -> {
+                rs.next();
+                acquired.countDown();
+            }, wallet);
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("release timeout");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }));
+        try {
+            assertThat(acquired.await(5, TimeUnit.SECONDS)).isTrue();
+            assertSanitizedProblemDetail(
+                    postPurchase(estToken, "err-503-" + UUID.randomUUID(), validBody),
+                    503, "55P03", "lock_timeout");
+        } finally {
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+            executor.shutdownNow();
+        }
     }
 
     private void assertSanitizedProblemDetail(HttpResponse<String> response, int expectedStatus,
@@ -326,7 +238,7 @@ class PurchaseContractTest {
         }
         for (String extra : extraForbidden) {
             assertThat(lowerDetail)
-                    .as("detail for HTTP %d must not leak input '%s': %s", expectedStatus, extra, detail)
+                    .as("detail for HTTP %d must not leak '%s': %s", expectedStatus, extra, detail)
                     .doesNotContain(extra.toLowerCase(Locale.ROOT));
         }
     }
@@ -349,22 +261,6 @@ class PurchaseContractTest {
     private void credit(UUID targetWallet, long amount) {
         jdbc.update("INSERT INTO lancamento (carteira_id, tipo, valor_centavos) VALUES (?, 'CREDITO', ?)",
                 targetWallet, amount);
-    }
-
-    private long balance(UUID targetWallet) {
-        return jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') THEN valor_centavos "
-                + "ELSE -valor_centavos END),0) FROM lancamento WHERE carteira_id = ?", Long.class, targetWallet);
-    }
-
-    private long debitCount(UUID targetWallet) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'DEBITO'",
-                Long.class, targetWallet);
-    }
-
-    private long idempotencyRowCount(UUID establishmentId, String key) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM compra_idempotencia "
-                        + "WHERE estabelecimento_id = ? AND idempotency_key = ?",
-                Long.class, establishmentId, key);
     }
 
     private String token(UserProfile profile, UUID uid) {
