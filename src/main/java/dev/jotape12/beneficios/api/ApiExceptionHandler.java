@@ -3,6 +3,7 @@ package dev.jotape12.beneficios.api;
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
 import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
 import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
+import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
 import dev.jotape12.beneficios.wallet.WalletNotFoundException;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
@@ -38,6 +39,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidCreditAmountException.class)
     ResponseEntity<ProblemDetail> handleInvalidCreditAmount(InvalidCreditAmountException exception) {
         return problem(HttpStatus.BAD_REQUEST, "valorCentavos deve ser maior que zero");
+    }
+
+    @ExceptionHandler(WalletLockTimeoutException.class)
+    ResponseEntity<ProblemDetail> handleWalletLockTimeout(WalletLockTimeoutException exception) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "A carteira está ocupada; tente novamente.");
     }
 
     @Override

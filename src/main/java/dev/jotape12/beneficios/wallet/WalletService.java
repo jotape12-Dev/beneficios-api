@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,8 +26,17 @@ public class WalletService {
         if (amount <= 0) {
             throw new InvalidCreditAmountException();
         }
-        List<UUID> lockedWallets = jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE",
-                (result, row) -> result.getObject("id", UUID.class), walletId);
+        jdbc.execute("SET LOCAL lock_timeout = '2s'");
+        List<UUID> lockedWallets;
+        try {
+            lockedWallets = jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE",
+                    (result, row) -> result.getObject("id", UUID.class), walletId);
+        } catch (DataAccessException exception) {
+            if (isPostgresLockTimeout(exception)) {
+                throw new WalletLockTimeoutException();
+            }
+            throw exception;
+        }
         if (lockedWallets.isEmpty()) {
             throw new WalletNotFoundException();
         }
@@ -71,5 +81,14 @@ public class WalletService {
         return new LedgerEntry(result.getLong("id"), result.getObject("carteira_id", UUID.class),
                 result.getString("tipo"), result.getLong("valor_centavos"),
                 result.getObject("estabelecimento_id", UUID.class), createdAt.toInstant());
+    }
+
+    private boolean isPostgresLockTimeout(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException && "55P03".equals(sqlException.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 }

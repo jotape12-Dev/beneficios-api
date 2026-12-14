@@ -17,36 +17,39 @@ import com.nimbusds.jose.Payload;
 import com.nimbusds.jose.crypto.DirectEncrypter;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
-import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.EncryptedJWT;
+import com.nimbusds.jwt.JWTClaimsSet;
 import dev.jotape12.beneficios.user.UserProfile;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Base64;
-import java.util.Date;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import javax.crypto.spec.SecretKeySpec;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.MediaType;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
@@ -56,6 +59,8 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -93,6 +98,7 @@ class AuthIntegrationTest {
     @Autowired JwtDecoder jwtDecoder;
     @Autowired JwtEncoder jwtEncoder;
     @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
     @LocalServerPort int port;
 
     @Test
@@ -132,6 +138,17 @@ class AuthIntegrationTest {
                 .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
                         StandardCharsets.UTF_8)))
                 .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
+    void invalidLoginFieldsUsePortugueseValidationMessages() throws Exception {
+        MvcResult response = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\" \",\"password\":\" \"}"))
+                .andExpect(status().isBadRequest()).andReturn();
+
+        String body = response.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("username: não pode ficar em branco", "password: não pode ficar em branco")
+                .doesNotContain("must not be blank");
     }
 
     @Test
@@ -307,16 +324,28 @@ class AuthIntegrationTest {
     void creditRejectsInvalidNumericRepresentationsWithoutChangingLedger() throws Exception {
         UUID wallet = createWallet(createCollaborator(), "REFEICAO");
         String rh = tokenFor("RH", RH_ID);
-        List<String> invalidBodies = List.of(
-                "{\"valorCentavos\":0}", "{\"valorCentavos\":-1}", "{\"valorCentavos\":-50000}",
-                "{\"valorCentavos\":null}", "{\"valorCentavos\":10.50}", "{\"valorCentavos\":\"500\"}",
-                "{\"valorCentavos\":9223372036854775808}");
+        Map<String, String> invalidBodies = Map.of(
+                "{\"valorCentavos\":0}", "Corpo da requisição inválido: valorCentavos: deve ser maior que zero",
+                "{\"valorCentavos\":-1}", "Corpo da requisição inválido: valorCentavos: deve ser maior que zero",
+                "{\"valorCentavos\":-50000}", "Corpo da requisição inválido: valorCentavos: deve ser maior que zero",
+                "{\"valorCentavos\":null}", "Corpo da requisição inválido: valorCentavos: não pode ser nulo",
+                "{\"valorCentavos\":10.50}", "A requisição não pôde ser processada.",
+                "{\"valorCentavos\":10.0}", "A requisição não pôde ser processada.",
+                "{\"valorCentavos\":\"500\"}", "A requisição não pôde ser processada.",
+                "{\"valorCentavos\":true}", "A requisição não pôde ser processada.",
+                "{\"valorCentavos\":9223372036854775808}", "A requisição não pôde ser processada.",
+                "{invalid", "A requisição não pôde ser processada.");
 
-        for (String body : invalidBodies) {
-            http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", "Bearer " + rh)
-                            .contentType(MediaType.APPLICATION_JSON).content(body))
+        for (Map.Entry<String, String> invalidBody : invalidBodies.entrySet()) {
+            MvcResult result = http.perform(post("/carteiras/{id}/creditos", wallet)
+                            .header("Authorization", "Bearer " + rh)
+                            .contentType(MediaType.APPLICATION_JSON).content(invalidBody.getKey()))
                     .andExpect(status().isBadRequest())
-                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail").value(invalidBody.getValue())).andReturn();
+            assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                    .doesNotContain("HttpMessageNotReadableException", "JsonMappingException", "tools.jackson",
+                            "com.fasterxml.jackson", "NumberFormatException");
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
                 .isZero();
@@ -349,6 +378,11 @@ class AuthIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
                     .andExpect(status().isForbidden());
         }
+        http.perform(post("/carteiras/{id}/creditos", wallet)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(401));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
                 .isZero();
     }
@@ -446,11 +480,24 @@ class AuthIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1))
                 .andExpect(jsonPath("$.totalPages").value(25));
         http.perform(get("/carteiras/me/saldo").header("Authorization", "Bearer " + tokenFor("RH", RH_ID)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        http.perform(get("/carteiras/me/saldo")
+                        .header("Authorization", "Bearer " + tokenFor("ESTABELECIMENTO", ESTABLISHMENT_ID)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        http.perform(get("/carteiras/me/saldo"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+        http.perform(get("/carteiras/me/extrato").header("Authorization", "Bearer " + tokenFor("RH", RH_ID)))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
         http.perform(get("/carteiras/me/extrato").header("Authorization", "Bearer " + tokenFor("ESTABELECIMENTO", ESTABLISHMENT_ID)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
         http.perform(get("/carteiras/me/extrato"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
     }
 
     @Test
@@ -473,35 +520,115 @@ class AuthIntegrationTest {
                 + "VALUES (?, 'CREDITO', 0)", wallet)).isInstanceOf(DataAccessException.class);
         assertThat(jdbc.queryForObject("SELECT valor_centavos FROM lancamento WHERE id = ?", Long.class, entryId))
                 .isEqualTo(1L);
+
+        int countBeforeTruncate = jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class);
+        TransactionTemplate transactions = new TransactionTemplate(transactionManager);
+        transactions.executeWithoutResult(transaction -> {
+            assertThatThrownBy(() -> jdbc.execute("TRUNCATE TABLE lancamento"))
+                    .isInstanceOf(DataAccessException.class);
+            transaction.setRollbackOnly();
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class))
+                .isEqualTo(countBeforeTruncate);
     }
 
     @Test
-    void concurrentRhCreditsOnOneWalletRemainAdditive() throws Exception {
+    void concurrentRhCreditsDoNotDeadlockAndKeepTheCorrectTotal() throws Exception {
         UUID wallet = createWallet(createCollaborator(), "REFEICAO");
         String bearer = "Bearer " + tokenFor("RH", RH_ID);
         ExecutorService pool = Executors.newFixedThreadPool(10);
+        CountDownLatch ready = new CountDownLatch(10);
+        CountDownLatch start = new CountDownLatch(1);
+        HttpClient client = HttpClient.newHttpClient();
         try {
             List<Callable<Integer>> requests = new ArrayList<>();
             for (int i = 0; i < 10; i++) {
                 requests.add(() -> {
+                    ready.countDown();
+                    if (!start.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("A barreira de início não foi liberada");
+                    }
                     HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port
                                     + "/carteiras/" + wallet + "/creditos"))
                             .header("Authorization", bearer).header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString("{\"valorCentavos\":1}"))
                             .build();
-                    return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+                    return client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
                 });
             }
-            List<Future<Integer>> results = pool.invokeAll(requests);
+            List<Future<Integer>> results = requests.stream().map(pool::submit).toList();
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
             for (Future<Integer> result : results) {
                 assertThat(result.get()).isEqualTo(201);
             }
         } finally {
+            start.countDown();
             pool.shutdownNow();
         }
+        // Proves no request deadlocks/returns 500 and the ledger sum is exact; it does not prove lock exclusivity.
         assertThat(balance(wallet)).isEqualTo(10L);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ? AND tipo = 'CREDITO'",
                 Integer.class, wallet)).isEqualTo(10);
+    }
+
+    @Test
+    void statementSortsCreatedAtBeforeId() throws Exception {
+        UUID ownerId = createCollaborator();
+        UUID wallet = createWallet(ownerId, "REFEICAO");
+        Instant base = Instant.parse("2026-03-01T00:00:00Z");
+        long newerButLowerId = insertLedger(wallet, "CREDITO", 1L, null, base.plusSeconds(10));
+        long olderButHigherId = insertLedger(wallet, "CREDITO", 1L, null, base);
+
+        http.perform(get("/carteiras/me/extrato").header("Authorization", "Bearer " + tokenFor("COLABORADOR", ownerId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(newerButLowerId))
+                .andExpect(jsonPath("$.content[1].id").value(olderButHigherId));
+    }
+
+    @Test
+    void creditLockTimeoutReturnsServiceUnavailableProblemDetail() throws Exception {
+        UUID wallet = createWallet(createCollaborator(), "REFEICAO");
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        TransactionTemplate transactions = new TransactionTemplate(transactionManager);
+        Future<?> lockHolder = pool.submit(() -> transactions.executeWithoutResult(transaction -> {
+            jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE",
+                    (result, row) -> result.getObject("id", UUID.class), wallet);
+            locked.countDown();
+            try {
+                releaseLock.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+        }));
+        Future<?> fallbackRelease = pool.submit(() -> {
+            try {
+                Thread.sleep(3000);
+                releaseLock.countDown();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            http.perform(post("/carteiras/{id}/creditos", wallet)
+                            .header("Authorization", "Bearer " + tokenFor("RH", RH_ID))
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.detail").value("A carteira está ocupada; tente novamente."));
+        } finally {
+            releaseLock.countDown();
+            fallbackRelease.cancel(true);
+            lockHolder.get(5, TimeUnit.SECONDS);
+            pool.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
+                .isZero();
     }
 
     @Test
