@@ -116,19 +116,23 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Empacotar JAR para resolver versões efetivas
+      - name: Empacotar JAR e extrair dependências resolvidas
         run: |
           chmod +x mvnw
           ./mvnw --batch-mode --no-transfer-progress package -DskipTests
-          rm -f target/*.jar.original
+          rm -rf /tmp/sca-libs
+          mkdir -p /tmp/sca-libs
+          unzip -q -j target/beneficios-api-*.jar 'BOOT-INF/lib/*.jar' -d /tmp/sca-libs
+          echo "JARs extraídos para SCA: $(ls -1 /tmp/sca-libs/*.jar | wc -l)"
 
       - name: Executar scan SCA informativo (Trivy)
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: 'fs'
-          scan-ref: 'target'
+          scan-ref: '/tmp/sca-libs'
           scanners: 'vuln'
+          list-all-pkgs: true
           format: 'json'
           output: 'trivy-results.json'
           exit-code: '0'
@@ -146,10 +150,13 @@ jobs:
               lines.append("Aviso: `trivy-results.json` não foi gerado (falha transitória no scanner; build não bloqueado).")
           else:
               report = json.load(open("trivy-results.json", encoding="utf-8"))
+              pkgs = set()
               vulns = []
               seen = set()
               for res in report.get("Results") or []:
                   target = res.get("Target", "")
+                  for p in res.get("Packages") or []:
+                      pkgs.add((p.get("Name", ""), p.get("Version", "")))
                   for v in res.get("Vulnerabilities") or []:
                       key = (v.get("VulnerabilityID"), v.get("PkgName"), v.get("InstalledVersion"))
                       if key in seen:
@@ -168,19 +175,22 @@ jobs:
               vulns.sort(key=lambda x: (order.get(x["severity"], 9), x["cve"], x["pkg"]))
               counts = Counter(v["severity"] for v in vulns)
 
+              lines.append(f"Pacotes Java analisados (BOOT-INF/lib): **{len(pkgs)}**")
               lines.append(
                   f"Total de achados únicos: **{len(vulns)}** "
                   f"(CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}, "
                   f"MEDIUM: {counts['MEDIUM']}, LOW: {counts['LOW']}, UNKNOWN: {counts['UNKNOWN']})"
               )
               lines.append("")
-              if vulns:
+              if len(pkgs) == 0:
+                  lines.append("Aviso: nenhum pacote analisado pelo Trivy (verificar configuração do alvo).")
+              elif vulns:
                   lines.append("| Severidade | CVE | Pacote | Versão efetiva | Correção |")
                   lines.append("|---|---|---|---|---|")
                   for v in vulns:
                       lines.append(f"| {v['severity']} | {v['cve']} | `{v['pkg']}` | `{v['installed']}` | `{v['fixed']}` |")
               else:
-                  lines.append("Nenhuma vulnerabilidade reportada pelo Trivy no artefato empacotado.")
+                  lines.append("Nenhuma vulnerabilidade reportada pelo Trivy nos pacotes analisados.")
 
           text = "\n".join(lines) + "\n"
           print(text)
