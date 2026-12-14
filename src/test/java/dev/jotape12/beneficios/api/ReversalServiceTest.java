@@ -42,4 +42,22 @@ class ReversalServiceTest {
                     assertThat(response.getBody().getDetail()).isEqualTo("Compra já estornada");
                 });
     }
+
+    @Test
+    void propagatesDataIntegrityViolationWhenUniqueConstraintDiffers() {
+        UUID establishmentId = UUID.randomUUID();
+        long purchaseId = 42L;
+        ReversalTransactionService transactionService = mock(ReversalTransactionService.class);
+        ServerErrorMessage serverError = mock(ServerErrorMessage.class);
+        PSQLException postgresException = mock(PSQLException.class);
+        when(serverError.getConstraint()).thenReturn("other_unique_constraint");
+        when(postgresException.getSQLState()).thenReturn("23505");
+        when(postgresException.getServerErrorMessage()).thenReturn(serverError);
+        DataIntegrityViolationException violation = new DataIntegrityViolationException("other constraint", postgresException);
+        when(transactionService.reverse(establishmentId, purchaseId)).thenThrow(violation);
+        ReversalService service = new ReversalService(transactionService);
+
+        assertThatThrownBy(() -> service.reverse(establishmentId, purchaseId))
+                .isSameAs(violation);
+    }
 }
