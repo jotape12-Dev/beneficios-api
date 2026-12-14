@@ -1,0 +1,7 @@
+CREATE TABLE app_user (
+    id UUID PRIMARY KEY,
+    username VARCHAR(120) NOT NULL UNIQUE,
+    password_hash VARCHAR(100) NOT NULL,
+    profile VARCHAR(30) NOT NULL CHECK (profile IN ('RH', 'COLABORADOR', 'ESTABELECIMENTO')),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
