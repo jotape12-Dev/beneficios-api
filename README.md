@@ -210,6 +210,8 @@ As decisões abaixo separam explicitamente o que já está implementado na `main
 - **JWT stateless de 1 hora sem revogação/refresh e com HS256**: tokens emitidos permanecem válidos até expirarem (sem denylist/logout server-side nem refresh token); HS256 foi adotado por se tratar de um monolito de estudo com único emissor/verificador.
 - **Ordem `404` antes de `403` no estorno (previsto)**: ao verificar existência do lançamento antes da autoria, um estabelecimento autenticado pode diferenciar um ID inexistente (`404`) de um ID pertencente a outro estabelecimento (`403`).
 - **Sem app mobile e sem infraestrutura distribuída**: apenas API REST monolítica com PostgreSQL (sem Kafka, Redis, rate limiting ou deploy/publicação de imagem no CI).
+- **Swagger UI e OpenAPI públicos**: `/v3/api-docs/**`, `/swagger-ui/**` e `/swagger-ui.html` ficam acessíveis sem autenticação em qualquer perfil (`permitAll()`), sem controle por perfil; `/v3/api-docs` também é usado no `HEALTHCHECK`. Aceito por se tratar de projeto de estudo e demonstração.
+- **Imagens base Docker sem digest fixado**: `eclipse-temurin:17-jdk`, `eclipse-temurin:17-jre` (`Dockerfile`) e `postgres:16-alpine` (`docker-compose.yml`) usam tags móveis em vez de digests `@sha256` imutáveis.
 - **Nada verificado em produção**: todas as validações ocorrem apenas em ambiente local e no GitHub Actions com dados fictícios.
 
 ## CI (GitHub Actions)
