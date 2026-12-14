@@ -1,55 +1,79 @@
 package dev.jotape12.beneficios.config;
 
+import dev.jotape12.beneficios.user.UserProfile;
+import jakarta.servlet.DispatcherType;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.web.SecurityFilterChain;
+import tools.jackson.databind.json.JsonMapper;
 
 @Configuration
 public class SecurityConfiguration {
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JsonMapper jsonMapper) throws Exception {
         return http.csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .requestCache(cache -> cache.disable())
                 .authorizeHttpRequests(requests -> requests
-                        .requestMatchers("/auth/login", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/error", "/auth/login", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                        .permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, exception) -> writeProblem(
-                                response, HttpStatus.UNAUTHORIZED, "Autenticação necessária"))
+                                jsonMapper, response, HttpStatus.UNAUTHORIZED, "Autenticação necessária"))
                         .accessDeniedHandler((request, response, exception) -> writeProblem(
-                                response, HttpStatus.FORBIDDEN, "Acesso negado")))
+                                jsonMapper, response, HttpStatus.FORBIDDEN, "Acesso negado")))
                 .oauth2ResourceServer(resourceServer -> resourceServer
                         .authenticationEntryPoint((request, response, exception) -> writeProblem(
-                                response, HttpStatus.UNAUTHORIZED, "Token inválido ou expirado"))
+                                jsonMapper, response, HttpStatus.UNAUTHORIZED, "Token inválido ou expirado"))
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .build();
     }
 
-    private static JwtAuthenticationConverter jwtAuthenticationConverter() {
+    static JwtAuthenticationConverter jwtAuthenticationConverter() {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
             String profile = jwt.getClaimAsString("perfil");
-            return profile == null ? java.util.List.of()
-                    : java.util.List.of(new SimpleGrantedAuthority("ROLE_" + profile));
+            if (profile == null || profile.isBlank()) {
+                return List.of();
+            }
+            try {
+                return List.of(new SimpleGrantedAuthority("ROLE_" + UserProfile.valueOf(profile).name()));
+            } catch (IllegalArgumentException exception) {
+                return List.of();
+            }
         });
         return converter;
     }
 
-    private static void writeProblem(jakarta.servlet.http.HttpServletResponse response,
-            HttpStatus status, String detail) throws java.io.IOException {
+    private static void writeProblem(JsonMapper jsonMapper,
+            jakarta.servlet.http.HttpServletResponse response,
+            HttpStatus status,
+            String detail) throws IOException {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+        problem.setTitle(status.getReasonPhrase());
         response.setStatus(status.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-        response.getWriter().write("{\"type\":\"about:blank\",\"title\":\"" + status.getReasonPhrase()
-                + "\",\"status\":" + status.value() + ",\"detail\":\"" + detail + "\"}");
+        jsonMapper.writeValue(response.getWriter(), problem);
     }
 
     @Bean
-    PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
 }
