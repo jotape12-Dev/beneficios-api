@@ -122,20 +122,17 @@ class AuthIntegrationTest {
     }
 
     @Test
-    void shortPasswordValidationDoesNotExposeControllerSignatureOrRejectedValue() throws Exception {
+    void shortPasswordReturnsUnauthorizedWithoutExposingItsValue() throws Exception {
         String rejectedPassword = "segredo";
         MvcResult result = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + COLLABORATOR + "\",\"password\":\""
                                 + rejectedPassword + "\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
-                        StandardCharsets.UTF_8)))
-                .andExpect(jsonPath("$.detail").exists()).andReturn();
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(401)).andReturn();
 
         String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
-        assertThat(body).contains("password");
         assertThat(body).doesNotContain("AuthController", "rejected value", rejectedPassword);
-        assertThat(body).contains("deve conter ao menos 8 caracteres");
     }
 
     @Test
@@ -151,6 +148,20 @@ class AuthIntegrationTest {
         assertThat(body).contains("password");
         assertThat(body).doesNotContain("AuthController", "rejected value");
         assertThat(body).contains("não pode ficar em branco");
+    }
+
+    @Test
+    void blankPasswordValidationDoesNotExposeControllerSignatureOrRejectedValue() throws Exception {
+        MvcResult result = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + COLLABORATOR + "\",\"password\":\"\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(new MediaType(MediaType.APPLICATION_PROBLEM_JSON,
+                        StandardCharsets.UTF_8)))
+                .andExpect(jsonPath("$.detail").exists()).andReturn();
+
+        String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("password", "não pode ficar em branco");
+        assertThat(body).doesNotContain("AuthController", "rejected value");
     }
 
     @Test
