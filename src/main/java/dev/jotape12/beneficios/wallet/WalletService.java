@@ -7,6 +7,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DataAccessException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,9 +17,11 @@ public class WalletService {
     private static final int MAX_PAGE_SIZE = 100;
 
     private final JdbcTemplate jdbc;
+    private final String lockTimeout;
 
-    public WalletService(JdbcTemplate jdbc) {
+    public WalletService(JdbcTemplate jdbc, @Value("${app.wallet.lock-timeout:5s}") String lockTimeout) {
         this.jdbc = jdbc;
+        this.lockTimeout = lockTimeout;
     }
 
     @Transactional
@@ -26,7 +29,7 @@ public class WalletService {
         if (amount <= 0) {
             throw new InvalidCreditAmountException();
         }
-        jdbc.execute("SET LOCAL lock_timeout = '2s'");
+        jdbc.query("SELECT set_config('lock_timeout', ?, true)", result -> { result.next(); return null; }, lockTimeout);
         List<UUID> lockedWallets;
         try {
             lockedWallets = jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE",

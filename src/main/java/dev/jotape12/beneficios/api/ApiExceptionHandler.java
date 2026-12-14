@@ -1,6 +1,10 @@
 package dev.jotape12.beneficios.api;
 
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
+import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
+import dev.jotape12.beneficios.purchase.InvalidIdempotencyKeyException;
+import dev.jotape12.beneficios.purchase.PurchaseConflictException;
+import dev.jotape12.beneficios.purchase.PurchaseRejectedException;
 import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
 import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
@@ -31,6 +35,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "Carteira não encontrada");
     }
 
+    @ExceptionHandler(EstablishmentNotFoundException.class)
+    ResponseEntity<ProblemDetail> handleEstablishmentNotFound(EstablishmentNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Estabelecimento não encontrado");
+    }
+
+    @ExceptionHandler(InvalidIdempotencyKeyException.class)
+    ResponseEntity<ProblemDetail> handleInvalidIdempotencyKey(InvalidIdempotencyKeyException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Idempotency-Key deve conter de 1 a 128 caracteres não brancos");
+    }
+
+    @ExceptionHandler(PurchaseConflictException.class)
+    ResponseEntity<ProblemDetail> handlePurchaseConflict(PurchaseConflictException exception) {
+        return problem(HttpStatus.CONFLICT, "Idempotency-Key já foi usada com outra requisição");
+    }
+
+    @ExceptionHandler(PurchaseRejectedException.class)
+    ResponseEntity<ProblemDetail> handlePurchaseRejected(PurchaseRejectedException exception) {
+        return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Compra incompatível com a categoria ou saldo disponível");
+    }
+
     @ExceptionHandler(InvalidPageRequestException.class)
     ResponseEntity<ProblemDetail> handleInvalidPageRequest(InvalidPageRequestException exception) {
         return problem(HttpStatus.BAD_REQUEST, "Parâmetros de paginação inválidos");
@@ -43,7 +67,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(WalletLockTimeoutException.class)
     ResponseEntity<ProblemDetail> handleWalletLockTimeout(WalletLockTimeoutException exception) {
-        return problem(HttpStatus.SERVICE_UNAVAILABLE, "A carteira está ocupada; tente novamente.");
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Operação temporariamente ocupada; tente novamente.");
     }
 
     @Override

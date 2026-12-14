@@ -92,6 +92,7 @@ class AuthIntegrationTest {
         registry.add("DB_USERNAME", POSTGRES::getUsername);
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> TEST_JWT_SECRET);
+        registry.add("app.wallet.lock-timeout", () -> "2s");
     }
 
     @Autowired MockMvc http;
@@ -522,12 +523,8 @@ class AuthIntegrationTest {
                 .isEqualTo(1L);
 
         int countBeforeTruncate = jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class);
-        TransactionTemplate transactions = new TransactionTemplate(transactionManager);
-        transactions.executeWithoutResult(transaction -> {
-            assertThatThrownBy(() -> jdbc.execute("TRUNCATE TABLE lancamento"))
-                    .isInstanceOf(DataAccessException.class);
-            transaction.setRollbackOnly();
-        });
+        assertThatThrownBy(() -> jdbc.execute("TRUNCATE TABLE lancamento"))
+                .isInstanceOf(DataAccessException.class);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento", Integer.class))
                 .isEqualTo(countBeforeTruncate);
     }
@@ -606,7 +603,7 @@ class AuthIntegrationTest {
         }));
         Future<?> fallbackRelease = pool.submit(() -> {
             try {
-                Thread.sleep(3000);
+                Thread.sleep(10000);
                 releaseLock.countDown();
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
@@ -620,11 +617,11 @@ class AuthIntegrationTest {
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                     .andExpect(jsonPath("$.status").value(503))
-                    .andExpect(jsonPath("$.detail").value("A carteira está ocupada; tente novamente."));
+                    .andExpect(jsonPath("$.detail").value("Operação temporariamente ocupada; tente novamente."));
         } finally {
             releaseLock.countDown();
             fallbackRelease.cancel(true);
-            lockHolder.get(5, TimeUnit.SECONDS);
+            lockHolder.get(12, TimeUnit.SECONDS);
             pool.shutdownNow();
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE carteira_id = ?", Integer.class, wallet))
