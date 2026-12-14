@@ -202,6 +202,14 @@ As decisões abaixo separam explicitamente o que já está implementado na `main
 - Erros de domínio e validação retornam `application/problem+json` via `ApiExceptionHandler` (`@RestControllerAdvice`).
 - Falhas da camada de segurança (`401` e `403`) são respondidas diretamente por `AuthenticationEntryPoint` e `AccessDeniedHandler` em `SecurityConfiguration`, pois não passam pelo `@RestControllerAdvice`.
 
+### Versão do Spring Boot e overrides de dependências — implementado
+
+- O parent Maven permanece fixado em **Spring Boot `4.0.2`** por requisito do briefing do projeto.
+- Para mitigar vulnerabilidades conhecidas sem alterar o parent `4.0.2`, três propriedades do BOM foram sobrescritas em `pom.xml`:
+  - `spring-security.version=7.0.9` (BOM padrão: `7.0.2`): mitiga `CVE-2026-22732` em `spring-security-web` (confirmado na GitHub Advisory API para `>=7.0.0 <7.0.4`).
+  - `postgresql.version=42.7.15` (BOM padrão: `42.7.9`): mitiga `CVE-2026-42198` (confirmado na GitHub Advisory API para `>=42.2.0 <42.7.11`) e vulnerabilidades adicionais reportadas como prováveis (`CVE-2026-54291`, `CVE-2026-134841`).
+  - `hibernate.version=7.2.26.Final` (BOM padrão: `7.2.1.Final`): mitiga vulnerabilidade reportada como provável em `hibernate-core` (`CVE-2026-133442`).
+
 ## Limites conhecidos (lista honesta)
 
 - **Escopo ainda em progresso**: os endpoints `POST /compras` e `POST /compras/{id}/estorno` (com seus testes de idempotência, concorrência e estorno) ainda estão em desenvolvimento e não fazem parte do código atual na `main`.
@@ -212,6 +220,7 @@ As decisões abaixo separam explicitamente o que já está implementado na `main
 - **Sem app mobile e sem infraestrutura distribuída**: apenas API REST monolítica com PostgreSQL (sem Kafka, Redis, rate limiting ou deploy/publicação de imagem no CI).
 - **Swagger UI e OpenAPI públicos**: `/v3/api-docs/**`, `/swagger-ui/**` e `/swagger-ui.html` ficam acessíveis sem autenticação em qualquer perfil (`permitAll()`), sem controle por perfil; `/v3/api-docs` também é usado no `HEALTHCHECK`. Aceito por se tratar de projeto de estudo e demonstração.
 - **Imagens base Docker sem digest fixado**: `eclipse-temurin:17-jdk`, `eclipse-temurin:17-jre` (`Dockerfile`) e `postgres:16-alpine` (`docker-compose.yml`) usam tags móveis em vez de digests `@sha256` imutáveis.
+- **Sem varredura SCA completa**: os overrides de `postgresql`, `hibernate` e `spring-security` cobrem achados específicos de revisão manual, mas nenhum scanner SCA automatizado (como Trivy, OWASP Dependency-Check ou Grype) foi executado sobre toda a árvore de dependências transitivas.
 - **Nada verificado em produção**: todas as validações ocorrem apenas em ambiente local e no GitHub Actions com dados fictícios.
 
 ## CI (GitHub Actions)
