@@ -47,7 +47,12 @@ public class SecurityConfiguration {
                 .build();
     }
 
-    /** /auth/** é público: um Authorization Bearer expirado ou inválido não pode impedir login/refresh/logout. */
+    /**
+     * POR DESENHO: /auth/** é público e NÃO lê o cabeçalho Authorization. Um Bearer expirado ou
+     * inválido não pode impedir login/refresh/logout (o cliente com access vencido precisa renovar).
+     * Guardado por RefreshTokenIntegrationTest.authRoutesIgnoreExpiredOrGarbageBearerHeader e
+     * bearerOnOtherRoutesIsStillValidated.
+     */
     static org.springframework.security.oauth2.server.resource.web.BearerTokenResolver bearerTokenResolver() {
         org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver delegate =
                 new org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver();

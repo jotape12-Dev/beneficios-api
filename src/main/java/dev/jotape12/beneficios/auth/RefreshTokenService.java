@@ -30,6 +30,12 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>D2: a rotação usa UPDATE condicional atômico. Duas requisições concorrentes com o mesmo
  * refresh: uma vence; a outra vê a linha já revogada, é tratada como reuso e revoga a família
  * inteira (inclusive o par novo da vencedora). Política conservadora, documentada no README.
+ *
+ * <p>AD22: toda operação que altera uma família (rotação, reuso, logout, usuário desabilitado)
+ * primeiro lê a familia_id pelo hash SEM lock e toma {@code pg_advisory_xact_lock} da família,
+ * ANTES de qualquer lock de linha. Assim a revogação da família enxerga o token que uma rotação
+ * concorrente acabou de inserir. Este advisory (família) nunca é combinado com o advisory
+ * estabelecimento|chave das compras.
  */
 @Service
 public class RefreshTokenService {
@@ -54,10 +60,12 @@ public class RefreshTokenService {
     private final Clock clock;
     private final Duration refreshTtl;
     private final Duration absoluteTtl;
+    private final String lockTimeout;
 
     public RefreshTokenService(JdbcTemplate jdbc, Clock clock,
             @Value("${app.jwt.refresh-ttl:P7D}") Duration refreshTtl,
-            @Value("${app.jwt.refresh-absolute-ttl:P30D}") Duration absoluteTtl) {
+            @Value("${app.jwt.refresh-absolute-ttl:P30D}") Duration absoluteTtl,
+            @Value("${app.wallet.lock-timeout:5s}") String lockTimeout) {
         if (absoluteTtl.compareTo(refreshTtl) < 0) {
             throw new IllegalStateException("app.jwt.refresh-absolute-ttl deve ser >= app.jwt.refresh-ttl");
         }
@@ -65,6 +73,7 @@ public class RefreshTokenService {
         this.clock = clock;
         this.refreshTtl = refreshTtl;
         this.absoluteTtl = absoluteTtl;
+        this.lockTimeout = lockTimeout;
     }
 
     /** Abre uma nova família (login). Deve rodar na transação do chamador ou em uma própria. */
@@ -76,8 +85,13 @@ public class RefreshTokenService {
 
     @Transactional
     public Rotation rotate(String rawToken) {
-        OffsetDateTime now = now();
         String hash = sha256Hex(rawToken);
+        UUID family = familyOf(hash);
+        if (family == null) {
+            return new Rejected(); // inexistente: nada a revogar
+        }
+        lockFamily(family);
+        OffsetDateTime now = now();
         List<Claimed> claimed = jdbc.query("""
                 UPDATE refresh_token SET revogado_em = ?
                 WHERE token_hash = ? AND revogado_em IS NULL AND expira_em > ?
@@ -87,7 +101,7 @@ public class RefreshTokenService {
                         rs.getObject("familia_expira_em", OffsetDateTime.class)),
                 now, hash, now);
         if (claimed.isEmpty()) {
-            revokeFamilyIfReused(hash, now);
+            revokeFamilyIfReused(hash, family, now);
             return new Rejected();
         }
         Claimed old = claimed.get(0);
@@ -109,20 +123,51 @@ public class RefreshTokenService {
     /** Logout: revoga a família do token informado; idempotente e sem revelar existência. */
     @Transactional
     public void logout(String rawToken) {
-        OffsetDateTime now = now();
-        jdbc.update("""
-                UPDATE refresh_token SET revogado_em = ?
-                WHERE revogado_em IS NULL
-                  AND familia_id = (SELECT familia_id FROM refresh_token WHERE token_hash = ?)
-                """, now, sha256Hex(rawToken));
+        UUID family = familyOf(sha256Hex(rawToken));
+        if (family == null) {
+            return; // desconhecido: 204 sem revelar existência
+        }
+        lockFamily(family);
+        revokeFamily(family, now());
     }
 
-    private void revokeFamilyIfReused(String hash, OffsetDateTime now) {
-        List<UUID> reused = jdbc.query(
-                "SELECT familia_id FROM refresh_token WHERE token_hash = ? AND revogado_em IS NOT NULL",
+    private UUID familyOf(String hash) {
+        List<UUID> families = jdbc.query("SELECT familia_id FROM refresh_token WHERE token_hash = ?",
                 (rs, i) -> rs.getObject("familia_id", UUID.class), hash);
-        if (!reused.isEmpty()) {
-            revokeFamily(reused.get(0), now);
+        return families.isEmpty() ? null : families.get(0);
+    }
+
+    /** Advisory da família, sempre antes de qualquer lock de linha; lock_timeout vira 503. */
+    private void lockFamily(UUID family) {
+        dev.jotape12.beneficios.wallet.PostgresLockTimeouts.configureLocalTimeout(jdbc, lockTimeout);
+        try {
+            jdbc.query("SELECT pg_advisory_xact_lock(?)", result -> { result.next(); return null; },
+                    familyAdvisoryKey(family));
+        } catch (org.springframework.dao.DataAccessException exception) {
+            if (dev.jotape12.beneficios.wallet.PostgresLockTimeouts.causedByLockTimeout(exception)) {
+                throw new dev.jotape12.beneficios.wallet.WalletLockTimeoutException();
+            }
+            throw exception;
+        }
+    }
+
+    static long familyAdvisoryKey(UUID family) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(("refresh-familia|" + family).getBytes(StandardCharsets.UTF_8));
+            return java.nio.ByteBuffer.wrap(digest, 0, Long.BYTES).getLong();
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    /** Reuso = o token existe e já estava revogado; expirado não revogado só é recusado. */
+    private void revokeFamilyIfReused(String hash, UUID family, OffsetDateTime now) {
+        Integer revoked = jdbc.queryForObject(
+                "SELECT count(*) FROM refresh_token WHERE token_hash = ? AND revogado_em IS NOT NULL",
+                Integer.class, hash);
+        if (revoked != null && revoked > 0) {
+            revokeFamily(family, now);
         }
     }
 
