@@ -114,7 +114,7 @@ class AuthIntegrationTest {
         assertThat(jwt.getSubject()).isEqualTo(COLLABORATOR);
         assertThat(jwt.getClaimAsString("perfil")).isEqualTo(UserProfile.COLABORADOR.name());
         assertThat(jwt.getClaimAsString("uid")).isEqualTo("00000000-0000-0000-0000-000000000002");
-        assertThat(jwt.getExpiresAt()).isAfter(Instant.now().plusSeconds(3500));
+        assertThat(jwt.getExpiresAt()).isAfter(Instant.now().plusSeconds(800)).isBefore(Instant.now().plusSeconds(1000));
     }
 
     @Test

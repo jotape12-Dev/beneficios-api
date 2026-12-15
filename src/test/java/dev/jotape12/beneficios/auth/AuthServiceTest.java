@@ -15,7 +15,8 @@ class AuthServiceTest {
     private final AppUserRepository users = mock(AppUserRepository.class);
     private final PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
     private final JwtEncoder jwtEncoder = mock(JwtEncoder.class);
-    private final AuthService service = new AuthService(users, passwordEncoder, jwtEncoder);
+    private final AuthService service = new AuthService(users, passwordEncoder, jwtEncoder,
+            mock(RefreshTokenService.class), java.time.Duration.ofMinutes(15));
 
     @Test
     void unknownUsernameFailsWithoutAttemptingPasswordMatchOrTokenGeneration() {
