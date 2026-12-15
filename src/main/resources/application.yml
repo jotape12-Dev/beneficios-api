@@ -29,6 +29,11 @@ app:
     access-ttl: ${JWT_ACCESS_TTL:PT15M}
     refresh-ttl: ${JWT_REFRESH_TTL:P7D}
     refresh-absolute-ttl: ${JWT_REFRESH_ABSOLUTE_TTL:P30D}
+  compra:
+    otp-key: ${COMPRA_OTP_KEY}
+    otp-limite-centavos: ${COMPRA_OTP_LIMITE_CENTAVOS:20000}
+    otp-ttl: ${COMPRA_OTP_TTL:PT5M}
+    otp-max-tentativas: ${COMPRA_OTP_MAX_TENTATIVAS:3}
 
 springdoc:
   swagger-ui:
