@@ -52,7 +52,6 @@ public class PurchaseTransactionService {
     public PurchaseResponse purchase(UUID establishmentId, String key, PurchaseRequest request) {
         if (key == null || key.isBlank() || key.length() > 128) throw new InvalidIdempotencyKeyException();
         String requestHash = fingerprint(request);
-        Instant now = micros(clock.instant());
         PostgresLockTimeouts.configureLocalTimeout(jdbc, lockTimeout);
         acquireAdvisory(establishmentId, key);
 
@@ -64,6 +63,7 @@ public class PurchaseTransactionService {
                 }, establishmentId, key);
         if (!completed.isEmpty()) return completed.get(0);
 
+        Instant replayNow = micros(clock.instant());
         List<PendingReplay> pending = jdbc.query("SELECT id, carteira_id, hash_sha256, estado, expira_em "
                         + "FROM compra_pendente WHERE estabelecimento_id = ? AND chave_idempotencia = ?",
                 (result, row) -> new PendingReplay(result.getObject("id", UUID.class),
@@ -73,7 +73,7 @@ public class PurchaseTransactionService {
         if (!pending.isEmpty()) {
             PendingReplay previous = pending.get(0);
             if (!sameHash(previous.hash(), requestHash)) throw new PurchaseConflictException();
-            if (!"PENDENTE".equals(previous.state()) || !previous.expiresAt().isAfter(now)) {
+            if (!"PENDENTE".equals(previous.state()) || !previous.expiresAt().isAfter(replayNow)) {
                 throw new PendingPurchaseConflictException();
             }
             return pendingResponse(previous.id(), previous.expiresAt());
@@ -94,6 +94,7 @@ public class PurchaseTransactionService {
         if (walletCategories.isEmpty()) throw new WalletNotFoundException();
         if (!establishmentCategory.equals(walletCategories.get(0))) throw new PurchaseRejectedException();
 
+        Instant now = micros(clock.instant());
         BigDecimal balanceTotal = jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') "
                         + "THEN valor_centavos WHEN tipo='DEBITO' THEN -valor_centavos ELSE 0 END),0) "
                         + "FROM lancamento WHERE carteira_id = ?", BigDecimal.class, request.carteiraId());
