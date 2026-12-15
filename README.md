@@ -53,6 +53,8 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`400`/`401`/`403`/`404`/`409`/`422`/`423`/`503`) |
 | `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`/`403`/`503`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
+| `GET` | `/carteiras/me/tentativas` | `COLABORADOR` | Tentativas de compra do próprio titular (aprovadas, recusadas, pendentes, expiradas, esgotadas, estornadas); janela máx. 30 dias, `limit` 1..50, cursor opaco. Somente leitura (`200`/`400`/`401`/`403`/`503`) |
+| `GET` | `/carteiras/me/tentativas/{attemptId}` | `COLABORADOR` | Detalhe com eventos sequenciados; mesmo `404` para tentativa ausente ou alheia; nunca expõe OTP (`200`/`401`/`403`/`404`/`503`) |
 
 ### Refresh token rotativo (`/auth/refresh`, `/auth/logout`)
 
@@ -256,7 +258,29 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
   -H "Authorization: Bearer ${TOKEN_ESTAB}"
 ```
 
+### 10. Tentativas de compra (`GET /carteiras/me/tentativas`)
+
+```bash
+# Lista do titular autenticado (mais recentes primeiro). nextCursor != null => há próxima página.
+curl -sS "http://localhost:8080/carteiras/me/tentativas?limit=20" \
+  -H "Authorization: Bearer ${TOKEN_COLAB}"
+
+# Detalhe com eventos (ex.: PENDING_CREATED -> CONFIRMATION_FAILED -> CONFIRMED -> REVERSED)
+curl -sS "http://localhost:8080/carteiras/me/tentativas/${ATTEMPT_ID}" \
+  -H "Authorization: Bearer ${TOKEN_COLAB}"
+```
+
+Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do contrato aprovado; `AttemptContractTest` valida respostas reais contra ele e compara com o `/v3/api-docs`). Estados: `APPROVED`, `DECLINED` (`INSUFFICIENT_FUNDS`, `CATEGORY_MISMATCH`, `PENDING_LIMIT_REACHED`), `PENDING_CONFIRMATION`, `EXPIRED`, `EXHAUSTED`, `REVERSED`. O `status` de um **evento** pode diferir do status atual da **tentativa** (ex.: confirmação sem saldo gera evento `CONFIRMATION_DECLINED`/`DECLINED`, e a tentativa segue `PENDING_CONFIRMATION`).
+
 ## Decisões
+
+### Evidência de tentativas (V9)
+
+- **Recusa não é lançamento**: `tentativa_compra` (projeção) e `tentativa_evento` (só inserção) ficam fora do livro-razão; saldo continua vindo apenas de `lancamento`.
+- **Recusa sem rollback**: categoria, saldo e teto de pendentes viram `PurchaseOutcome.Declined` dentro da transação; a evidência é confirmada sem débito e a fachada `PurchaseService` lança o **mesmo** `422`/`409` de antes, depois do commit.
+- **Estrito x melhor esforço**: aprovação, pendência, confirmação e estorno gravam evidência na mesma transação (falha = operação falha, sem débito). Recusas e eventos de auditoria do OTP usam `SAVEPOINT`: em falha, a evidência é descartada, o resultado de domínio segue igual e o contador `attempt_evidence_unavailable` sobe (sem evento falso).
+- **Replay**: `201`/`202` repetidos não criam tentativa; cada avaliação `422` cria uma tentativa nova (a recusa continua não consumindo a `Idempotency-Key`).
+- **Expiração projetada**: a leitura não grava `EXPIRADA`; aplica a regra `expira_em <= agora` com o `Clock` injetado e marca `statusSource = PROJECTED_EXPIRY`.
 
 ### Decisões: o porquê
 
@@ -318,6 +342,11 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
 - **Scan SCA (`dependency-scan`)**: informativo (`exit-code: 0`, não bloqueia build), usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
+- **Tentativas anteriores à V9 não existem**: compras e estornos antigos não ganham tentativa; o histórico não é reconstruído.
+- **Tentativa iniciada pelo estabelecimento**: quem informa a `carteiraId` é o estabelecimento; um estabelecimento que conheça o UUID de uma carteira pode gerar recusas no histórico do titular. Mitigação atual: só grava se a carteira existir; não há notificação nem teto por carteira.
+- **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
+- **Sem nome de loja**: tentativas expõem só `merchantId` (UUID) e a categoria aceita.
+- **`attempt_evidence_unavailable` sem exportador**: contador em memória + log `WARN` (o projeto não tem actuator/micrometer).
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
 - **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de tentativas vale por compra pendente).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
