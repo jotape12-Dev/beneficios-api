@@ -82,7 +82,8 @@ docker compose up -d --build --wait
 
 - A API responde em `http://localhost:8080` e o Swagger UI em `http://localhost:8080/swagger-ui.html`.
 - Para encerrar e remover containers e volumes: `docker compose down -v`.
-- **Segredos**: `DB_PASSWORD` e `JWT_SECRET` são obrigatórios via ambiente ou `.env` (sem valores padrão no `docker-compose.yml`). Nunca versione `.env`.
+- **Segredos**: `DB_PASSWORD`, `JWT_SECRET` e `COMPRA_OTP_KEY` são obrigatórios via ambiente ou `.env` (sem valores padrão no `docker-compose.yml`). Nunca versione `.env`.
+- **Banco local com V8 antiga**: se o Flyway acusar divergência de checksum da V8, recrie o banco com `docker compose down -v` e depois `docker compose up -d --build --wait`. Isso apaga os dados locais do volume.
 
 ### Seed fictício do perfil `local`
 
@@ -111,9 +112,9 @@ O repositório usa Maven Wrapper (`./mvnw`) com Java 17 e sobe PostgreSQL real v
 > ./mvnw verify
 > ```
 
-## Exemplos `curl` (fluxo testado ponta a ponta)
+## Exemplos `curl`
 
-O mesmo fluxo está automatizado em [scripts/demo.sh](scripts/demo.sh).
+Execute os passos na mesma sessão Bash, com Python 3 e o perfil `local`. O [scripts/demo.sh](scripts/demo.sh) automatiza login, crédito, saldo, extrato, compra direta, replay, conflito de chave, saldo insuficiente e estorno. Renovação, logout e OTP aparecem apenas nos exemplos manuais.
 
 ### 1. Login (`POST /auth/login`)
 
