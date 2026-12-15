@@ -3,7 +3,7 @@
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 > **Resumo**
-> - **Testes**: 114 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
+> - **Testes**: 115 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
 > - **Concorrência**: um teste dispara 20 compras simultâneas contra saldo para apenas 5; o resultado esperado é exatamente 5 sucessos e saldo nunca negativo.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
