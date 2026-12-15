@@ -1,5 +1,9 @@
 package dev.jotape12.beneficios.purchase;
 
+import dev.jotape12.beneficios.attempt.AttemptEventType;
+import dev.jotape12.beneficios.attempt.AttemptReason;
+import dev.jotape12.beneficios.attempt.AttemptRecorder;
+import dev.jotape12.beneficios.attempt.AttemptStatus;
 import dev.jotape12.beneficios.wallet.BalanceAmounts;
 import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
@@ -32,8 +36,9 @@ public class PurchaseTransactionService {
     private final String lockTimeout;
     private final long otpLimit;
     private final Duration otpTtl;
+    private final AttemptRecorder attempts;
 
-    public PurchaseTransactionService(JdbcTemplate jdbc, JsonMapper jsonMapper, Clock clock,
+    public PurchaseTransactionService(JdbcTemplate jdbc, JsonMapper jsonMapper, Clock clock, AttemptRecorder attempts,
             @Value("${app.wallet.lock-timeout:5s}") String lockTimeout,
             @Value("${app.compra.otp-limite-centavos:20000}") long otpLimit,
             @Value("${app.compra.otp-ttl:PT5M}") Duration otpTtl) {
@@ -43,13 +48,19 @@ public class PurchaseTransactionService {
         this.lockTimeout = lockTimeout;
         this.otpLimit = otpLimit;
         this.otpTtl = otpTtl;
+        this.attempts = attempts;
         if (otpLimit < 1 || otpTtl.isNegative() || otpTtl.isZero()) {
             throw new IllegalStateException("app.compra.otp-limite-centavos e app.compra.otp-ttl devem ser positivos");
         }
     }
 
+    /**
+     * Recusas previstas (categoria, saldo, cota de pendências) NÃO lançam exceção aqui: viram
+     * {@link PurchaseOutcome.Declined}, a evidência é confirmada SEM débito e a fachada traduz para HTTP
+     * depois do commit (padrão D1). Replays 201/202 retornam antes de qualquer decisão e não geram evento.
+     */
     @Transactional
-    public PurchaseResponse purchase(UUID establishmentId, String key, PurchaseRequest request) {
+    public PurchaseOutcome purchase(UUID establishmentId, String key, PurchaseRequest request) {
         if (key == null || key.isBlank() || key.length() > 128) throw new InvalidIdempotencyKeyException();
         String requestHash = fingerprint(request);
         PostgresLockTimeouts.configureLocalTimeout(jdbc, lockTimeout);
@@ -61,7 +72,7 @@ public class PurchaseTransactionService {
                     if (!sameHash(result.getString("hash_sha256"), requestHash)) throw new PurchaseConflictException();
                     return new PurchaseResponse(result.getInt("status_code"), result.getString("response_body"));
                 }, establishmentId, key);
-        if (!completed.isEmpty()) return completed.get(0);
+        if (!completed.isEmpty()) return new PurchaseOutcome.Completed(completed.get(0));
 
         Instant replayNow = micros(clock.instant());
         List<PendingReplay> pending = jdbc.query("SELECT id, carteira_id, hash_sha256, estado, expira_em "
@@ -76,46 +87,65 @@ public class PurchaseTransactionService {
             if (!"PENDENTE".equals(previous.state()) || !previous.expiresAt().isAfter(replayNow)) {
                 throw new PendingPurchaseConflictException();
             }
-            return pendingResponse(previous.id(), previous.expiresAt());
+            return new PurchaseOutcome.Completed(pendingResponse(previous.id(), previous.expiresAt()));
         }
 
         String establishmentCategory = jdbc.query("SELECT categoria FROM estabelecimento WHERE id = ?",
                 result -> result.next() ? result.getString("categoria") : null, establishmentId);
         if (establishmentCategory == null) throw new EstablishmentNotFoundException();
 
-        List<String> walletCategories;
+        List<LockedWallet> lockedWallets;
         try {
-            walletCategories = jdbc.query("SELECT categoria FROM carteira WHERE id = ? FOR UPDATE",
-                    (result, row) -> result.getString("categoria"), request.carteiraId());
+            lockedWallets = jdbc.query("SELECT categoria, colaborador_id FROM carteira WHERE id = ? FOR UPDATE",
+                    (result, row) -> new LockedWallet(result.getString("categoria"),
+                            result.getObject("colaborador_id", UUID.class)), request.carteiraId());
         } catch (DataAccessException exception) {
             if (PostgresLockTimeouts.causedByLockTimeout(exception)) throw new WalletLockTimeoutException();
             throw exception;
         }
-        if (walletCategories.isEmpty()) throw new WalletNotFoundException();
-        if (!establishmentCategory.equals(walletCategories.get(0))) throw new PurchaseRejectedException();
-
+        if (lockedWallets.isEmpty()) throw new WalletNotFoundException();
+        LockedWallet wallet = lockedWallets.get(0);
         Instant now = micros(clock.instant());
+        Decision decision = new Decision(establishmentId, request, wallet, establishmentCategory, now);
+        if (!establishmentCategory.equals(wallet.category())) {
+            return decline(decision, AttemptReason.CATEGORY_MISMATCH, null);
+        }
+
         BigDecimal balanceTotal = jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') "
                         + "THEN valor_centavos WHEN tipo='DEBITO' THEN -valor_centavos ELSE 0 END),0) "
                         + "FROM lancamento WHERE carteira_id = ?", BigDecimal.class, request.carteiraId());
         long balance = BalanceAmounts.exactLong(balanceTotal);
-        if (request.valorCentavos() > balance) throw new PurchaseRejectedException();
+        if (request.valorCentavos() > balance) return decline(decision, AttemptReason.INSUFFICIENT_FUNDS, balance);
 
         if (request.valorCentavos() >= otpLimit) {
-            createPending(establishmentId, request, key, requestHash, now);
-            return pendingResponseForLastInsert(establishmentId, key);
+            if (pendingQuotaExceeded(establishmentId, request, now)) {
+                return decline(decision, AttemptReason.PENDING_LIMIT_REACHED, null);
+            }
+            UUID pendingId = createPending(establishmentId, request, key, requestHash, now);
+            attempts.recordDecision(decision.attempt(AttemptStatus.PENDING_CONFIRMATION, null,
+                    AttemptEventType.PENDING_CREATED, null, pendingId, null));
+            return new PurchaseOutcome.Completed(pendingResponseForLastInsert(establishmentId, key));
         }
 
         PurchaseReceipt receipt = insertDebit(establishmentId, request);
+        attempts.recordDecision(decision.attempt(AttemptStatus.APPROVED, null, AttemptEventType.DECIDED, null, null,
+                receipt.lancamentoId()));
         String body = serialize(receipt);
         jdbc.update("INSERT INTO compra_idempotencia "
                         + "(estabelecimento_id, idempotency_key, hash_sha256, status_code, response_body, lancamento_id) "
                         + "VALUES (?, ?, ?, 201, ?, ?)",
                 establishmentId, key, requestHash, body, receipt.lancamentoId());
-        return new PurchaseResponse(201, body);
+        return new PurchaseOutcome.Completed(new PurchaseResponse(201, body));
     }
 
-    private void createPending(UUID establishmentId, PurchaseRequest request, String key, String requestHash, Instant now) {
+    /** Recusa: evidência em savepoint (melhor esforço) e nenhum efeito financeiro. */
+    private PurchaseOutcome decline(Decision decision, AttemptReason reason, Long availableCents) {
+        attempts.bestEffort("purchase-decline", () -> attempts.recordDecision(decision.attempt(AttemptStatus.DECLINED,
+                reason, AttemptEventType.DECIDED, availableCents, null, null)));
+        return new PurchaseOutcome.Declined(reason);
+    }
+
+    private boolean pendingQuotaExceeded(UUID establishmentId, PurchaseRequest request, Instant now) {
         Instant windowStart = now.minus(otpTtl);
         Integer walletCount = jdbc.queryForObject("SELECT COUNT(*) FROM compra_pendente "
                         + "WHERE carteira_id = ? AND estado <> 'CONFIRMADA' AND criado_em > ?",
@@ -123,8 +153,10 @@ public class PurchaseTransactionService {
         Integer establishmentCount = jdbc.queryForObject("SELECT COUNT(*) FROM compra_pendente "
                         + "WHERE carteira_id = ? AND estabelecimento_id = ? AND estado <> 'CONFIRMADA' AND criado_em > ?",
                 Integer.class, request.carteiraId(), establishmentId, timestamp(windowStart));
-        if (walletCount >= 5 || establishmentCount >= 2) throw new PendingQuotaExceededException();
+        return walletCount >= 5 || establishmentCount >= 2;
+    }
 
+    private UUID createPending(UUID establishmentId, PurchaseRequest request, String key, String requestHash, Instant now) {
         UUID pendingId = UUID.randomUUID();
         Instant expiresAt = now.plus(otpTtl);
         jdbc.update("INSERT INTO compra_pendente (id, estabelecimento_id, criado_por, carteira_id, valor_centavos, "
@@ -132,6 +164,7 @@ public class PurchaseTransactionService {
                         + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDENTE')",
                 pendingId, establishmentId, establishmentId, request.carteiraId(), request.valorCentavos(), key,
                 requestHash, timestamp(now), timestamp(expiresAt));
+        return pendingId;
     }
 
     private PurchaseResponse pendingResponseForLastInsert(UUID establishmentId, String key) {
@@ -187,6 +220,18 @@ public class PurchaseTransactionService {
 
     private Instant micros(Instant value) { return value.truncatedTo(ChronoUnit.MICROS); }
     private OffsetDateTime timestamp(Instant value) { return value.atOffset(ZoneOffset.UTC); }
+
+    private record LockedWallet(String category, UUID ownerId) { }
+
+    private record Decision(UUID establishmentId, PurchaseRequest request, LockedWallet wallet,
+            String acceptedCategory, Instant occurredAt) {
+        AttemptRecorder.NewAttempt attempt(AttemptStatus status, AttemptReason reason, AttemptEventType type,
+                Long availableCents, UUID pendingId, Long ledgerEntryId) {
+            return new AttemptRecorder.NewAttempt(establishmentId, request.carteiraId(), wallet.ownerId(),
+                    request.valorCentavos(), wallet.category(), acceptedCategory, status, reason, type,
+                    availableCents, pendingId, ledgerEntryId, occurredAt);
+        }
+    }
 
     private record PendingReplay(UUID id, UUID walletId, String hash, String state, Instant expiresAt) { }
 }

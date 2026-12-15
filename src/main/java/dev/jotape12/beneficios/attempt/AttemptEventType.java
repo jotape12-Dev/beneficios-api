@@ -1,0 +1,5 @@
+package dev.jotape12.beneficios.attempt;
+
+public enum AttemptEventType {
+    DECIDED, PENDING_CREATED, CONFIRMATION_FAILED, CONFIRMATION_DECLINED, CONFIRMED, EXPIRED, EXHAUSTED, REVERSED
+}
