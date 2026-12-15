@@ -200,9 +200,9 @@ class ReversalIntegrationTest {
         credit(wallet, 1_000);
         long purchaseId = number(purchase(ESTABLISHMENT, wallet, 250, "ownership-order"), "$.lancamentoId");
         reverse(UUID.randomUUID(), purchaseId)
-                .andExpect(status().isNotFound())
+                .andExpect(status().isForbidden())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.detail").value("Compra não encontrada"));
+                .andExpect(jsonPath("$.detail").value("Acesso negado"));
         UUID sameCategoryEstablishment = createEstablishment("REFEICAO");
         reverse(sameCategoryEstablishment, purchaseId)
                 .andExpect(status().isForbidden())
@@ -321,13 +321,8 @@ class ReversalIntegrationTest {
             releaseHolder.countDown();
             holder.get(10, TimeUnit.SECONDS);
             executor.shutdownNow();
-            Integer duplicateReversalCount = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT lancamento_estornado_id "
-                    + "FROM lancamento WHERE lancamento_estornado_id IS NOT NULL GROUP BY lancamento_estornado_id "
-                    + "HAVING COUNT(*) > 1) duplicates", Integer.class);
-            if (duplicateReversalCount == 0) {
-                jdbc.execute("CREATE UNIQUE INDEX uq_lancamento_estornado_id ON lancamento (lancamento_estornado_id) "
-                        + "WHERE lancamento_estornado_id IS NOT NULL");
-            }
+            jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_lancamento_estornado_id "
+                    + "ON lancamento (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL");
         }
     }
 
