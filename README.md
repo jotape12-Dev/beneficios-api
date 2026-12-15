@@ -5,7 +5,7 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 > **Resumo**
 > - **Testes**: 118 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
-> - **Concorrência**: um teste dispara 20 compras simultâneas contra saldo para apenas 5; o resultado esperado é exatamente 5 sucessos e saldo nunca negativo.
+> - **Concorrência**: com 500 centavos de saldo e 20 compras simultâneas de 100 centavos, o teste verifica 5 compras concluídas, 15 rejeitadas e saldo final zero.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
 > - **App iOS** que consome esta API (repositório separado): https://github.com/jotape12-Dev/beneficios-ios
 
@@ -43,7 +43,7 @@ A tabela resume as principais respostas de cada rota.
 
 | Método | Rota | Perfil | Regra principal |
 |---|---|---|---|
-| `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
+| `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min por padrão, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
@@ -262,7 +262,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 - **Livro-razão em vez de saldo mutável**: o saldo é a soma dos lançamentos, e o histórico nunca é reescrito. Uma coluna `saldo` atualizada in loco seria mais simples de ler, mas perderia a trilha de auditoria e abriria espaço para divergência entre saldo e movimentos.
 - **Centavos inteiros em vez de decimais**: `BIGINT`/`long` não têm erro de arredondamento e a soma é exata. `double`/`float` acumulam erro, e `NUMERIC`/`BigDecimal` exigiriam política de escala em toda a API sem ganho para valores que já são múltiplos de 1 centavo.
-- **Lock pessimista (`SELECT ... FOR UPDATE`) em vez de otimista**: numa carteira disputada por compras simultâneas, o lock otimista (coluna de versão) faria as transações perdedoras falharem e repetirem, e o saldo só seria conferido no commit. Com o lock pessimista as operações se enfileiram, o saldo é revalidado dentro do lock e o resultado é determinístico; o custo é espera, limitada por `lock_timeout` (`503` se estourar).
+- **Bloqueio pessimista (`SELECT ... FOR UPDATE`)**: a trava serializa as compras novas na mesma carteira e permite revalidar o saldo antes do débito, sem garantir a ordem de atendimento. Se a espera exceder o `lock_timeout`, a API responde `503`.
 - **Idempotência com snapshot**: gravar o recibo da compra concluída permite recuperar a resposta original após uma falha de comunicação, mesmo se o saldo já tiver mudado.
 - **Refresh token rotativo em vez de JWT longo**: o access token vale poucos minutos e o refresh é opaco, guardado só como SHA-256 e trocado a cada uso. Reapresentar um refresh já usado revoga a família inteira, o que limita o dano de um vazamento. Neste projeto, a validação do JWT dispensa consulta a uma lista de revogação.
 - **OTP derivado por HMAC e de uso único em vez de armazenado**: o código de 6 dígitos é calculado por HMAC-SHA256 (chave `app.compra.otp-key`) sobre os dados da compra pendente (rederivado a partir dos valores lidos do banco) e recalculado na confirmação, em vez de ser guardado. A chave é distinta do segredo do JWT. Um hash unidirecional impediria exibir o código ao colaborador, e guardar o código em claro deixaria um segredo reversível no banco. Esse mecanismo **substitui o SMS** que existiria num fluxo real, e é uma simplificação de estudo, não um desenho recomendado para uso real.
@@ -303,7 +303,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
-- **Access token em voo não é revogado (15 min)**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
+- **Access token em voo não é revogado**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
 - **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
 - **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
 - **`refresh_token` cresce sem purga**: não há job de limpeza, e cada login cria uma família nova.
@@ -313,7 +313,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Tentativas esgotadas**: o estabelecimento envia o código para confirmação. O limite padrão é de 3 erros por pendência (`app.compra.otp-max-tentativas`, configurável de 1 a 3). Uma pendência esgotada ocupa uma vaga somente até o fim da janela contada desde sua criação. O último erro não reinicia o prazo. O campo `detail` distingue o `409` do teto daquele de uma pendência expirada.
 - **Chave do OTP distinta e rotação**: `app.compra.otp-key` precisa ser diferente de `JWT_SECRET` (o boot recusa chaves iguais) e ter ao menos 32 bytes. Após a troca da chave, a listagem e a confirmação recalculam o OTP com a nova chave. Consulte a listagem novamente antes de confirmar a compra, pois o código anterior pode ter mudado. A troca preserva a pendência e seu prazo de validade. Uma instância pública, num novo deploy, precisa de chave própria; os valores de `.env.example`, Compose e CI são apenas exemplos.
 - **Mudança de `otp-limite-centavos`**: o novo limite só se aplica à criação de compras com chaves ainda livres.
-- **App iOS sem suporte a compra de valor alto**: o app atual não trata compra `>=` limite (`202`, sem recibo), nem renova a sessão por refresh, nem diferencia o `401` de código OTP errado de sessão expirada. Isso depende da Fase 3 do app, que também precisa de refresh em requisição única (single-flight) para não disparar a colisão conservadora descrita acima. Até lá, o app volta ao login a cada 15 minutos.
+- **App iOS sem suporte a compra de valor alto**: o app atual não trata compra `>=` limite (`202`, sem recibo), nem renova a sessão por refresh, nem diferencia o `401` de código OTP errado de sessão expirada. Isso depende da Fase 3 do app, que também precisa de refresh em requisição única (single-flight) para não disparar a colisão conservadora descrita acima. O app exige novo login quando considera a sessão expirada ou recebe `401` de uma requisição da sessão ativa. O access token vale 15 minutos por padrão e o app verifica a expiração com margem de 30 segundos.
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa).
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
