@@ -182,6 +182,87 @@ class RefreshTokenIntegrationTest {
         pool.shutdown();
         assertThat(ok).isEqualTo(1);
         assertThat(denied).isEqualTo(n - 1);
+        // PA2: colisão conservadora documentada: as perdedoras são reuso e revogam a família inteira,
+        // inclusive o par novo da vencedora.
+        assertThat(activeInFamilyOf(t.refresh())).isZero();
+    }
+
+    private int activeInFamilyOf(String refreshToken) throws Exception {
+        return jdbc.queryForObject("""
+                SELECT count(*) FROM refresh_token
+                WHERE familia_id = (SELECT familia_id FROM refresh_token WHERE token_hash = ?) AND revogado_em IS NULL
+                """, Integer.class, sha256(refreshToken));
+    }
+
+    /** Executa duas requisições ao mesmo tempo (latch) e devolve os status. */
+    private int[] concurrently(String pathA, String tokenA, String pathB, String tokenB) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        Future<Integer> a = pool.submit(() -> { ready.countDown(); go.await(); return postToken(pathA, tokenA); });
+        Future<Integer> b = pool.submit(() -> { ready.countDown(); go.await(); return postToken(pathB, tokenB); });
+        ready.await();
+        go.countDown();
+        int[] result = {a.get(30, TimeUnit.SECONDS), b.get(30, TimeUnit.SECONDS)};
+        pool.shutdown();
+        return result;
+    }
+
+    private int postToken(String path, String token) throws Exception {
+        return http.perform(post(path).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refreshToken\":\"" + token + "\"}")).andReturn().getResponse().getStatus();
+    }
+
+    /** AD22: logout × refresh concorrentes da mesma família nunca deixam um par ativo. */
+    @Test
+    void concurrentLogoutAndRefreshLeaveNoActiveToken() throws Exception {
+        for (int round = 0; round < 15; round++) {
+            Tokens t = login();
+            int[] codes = concurrently("/auth/logout", t.refresh(), "/auth/refresh", t.refresh());
+            assertThat(codes[0]).isEqualTo(204);
+            assertThat(codes[1]).isIn(200, 401);
+            assertThat(activeInFamilyOf(t.refresh())).as("rodada %d", round).isZero();
+        }
+    }
+
+    /** AD22: reuso de T1 × refresh de T2 concorrentes nunca deixam T3 ativo. */
+    @Test
+    void concurrentReuseOfOldTokenAndRefreshOfCurrentLeaveNoActiveToken() throws Exception {
+        for (int round = 0; round < 15; round++) {
+            Tokens first = login();
+            Tokens second = tokens(refresh(first.refresh(), 200));
+            int[] codes = concurrently("/auth/refresh", first.refresh(), "/auth/refresh", second.refresh());
+            assertThat(codes[0]).isEqualTo(401);
+            assertThat(codes[1]).isIn(200, 401);
+            assertThat(activeInFamilyOf(first.refresh())).as("rodada %d", round).isZero();
+        }
+    }
+
+    /** PA3: logout com um token antigo (já rotacionado) revoga a família. */
+    @Test
+    void logoutWithAlreadyRotatedTokenRevokesFamily() throws Exception {
+        Tokens first = login();
+        Tokens second = tokens(refresh(first.refresh(), 200));
+        assertThat(postToken("/auth/logout", first.refresh())).isEqualTo(204);
+        refresh(second.refresh(), 401);
+        assertThat(activeInFamilyOf(second.refresh())).isZero();
+    }
+
+    /** PA4: a exceção de /auth/** é só para /auth; as demais rotas continuam validando o Bearer. */
+    @Test
+    void bearerOnOtherRoutesIsStillValidated() throws Exception {
+        http.perform(get("/carteiras/me/saldo").header("Authorization", "Bearer lixo.sem.sentido"))
+                .andExpect(status().isUnauthorized());
+        http.perform(get("/carteiras/me/saldo")).andExpect(status().isUnauthorized());
+    }
+
+    /** PA5: refreshToken acima de 128 caracteres é erro de validação (400). */
+    @Test
+    void refreshTokenLongerThan128CharsIsBadRequest() throws Exception {
+        String tooLong = "a".repeat(129);
+        assertThat(postToken("/auth/refresh", tooLong)).isEqualTo(400);
+        assertThat(postToken("/auth/logout", tooLong)).isEqualTo(400);
+        assertThat(postToken("/auth/refresh", "a".repeat(128))).isEqualTo(401);
     }
 
     @Test
