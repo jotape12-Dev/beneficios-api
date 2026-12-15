@@ -47,7 +47,7 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
-| `POST` | `/compras` | `ESTABELECIMENTO` | Cabeçalho `Idempotency-Key` obrigatório; valida categoria e saldo (`201`/`409`/`422`) |
+| `POST` | `/compras` | `ESTABELECIMENTO` | Exige `Idempotency-Key`. Compra concluída (`201`), pendente de OTP (`202`), conflito (`409`) ou rejeição (`422`) |
 | `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`401`/`409`/`422`/`423`) |
 | `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
@@ -245,7 +245,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Livro-razão em vez de saldo mutável**: o saldo é a soma dos lançamentos, e o histórico nunca é reescrito. Uma coluna `saldo` atualizada in loco seria mais simples de ler, mas perderia a trilha de auditoria e abriria espaço para divergência entre saldo e movimentos.
 - **Centavos inteiros em vez de decimais**: `BIGINT`/`long` não têm erro de arredondamento e a soma é exata. `double`/`float` acumulam erro, e `NUMERIC`/`BigDecimal` exigiriam política de escala em toda a API sem ganho para valores que já são múltiplos de 1 centavo.
 - **Lock pessimista (`SELECT ... FOR UPDATE`) em vez de otimista**: numa carteira disputada por compras simultâneas, o lock otimista (coluna de versão) faria as transações perdedoras falharem e repetirem, e o saldo só seria conferido no commit. Com o lock pessimista as operações se enfileiram, o saldo é revalidado dentro do lock e o resultado é determinístico; o custo é espera, limitada por `lock_timeout` (`503` se estourar).
-- **Idempotência com snapshot em vez de apenas deduplicar**: ao repetir a mesma `Idempotency-Key` com o mesmo corpo, o cliente recebe a resposta `201` original, gravada e imutável, e não um erro. Assim um retry após timeout é seguro, e a mesma chave com corpo diferente é `409`, nunca uma segunda compra.
+- **Idempotência com snapshot**: gravar o recibo da compra concluída permite recuperar a resposta original após uma falha de comunicação, mesmo se o saldo já tiver mudado.
 - **Refresh token rotativo em vez de JWT longo**: o access token vale poucos minutos e o refresh é opaco, guardado só como SHA-256 e trocado a cada uso. Reapresentar um refresh já usado revoga a família inteira, o que limita o dano de um vazamento. Neste projeto, a validação do JWT dispensa consulta a uma lista de revogação.
 - **OTP derivado por HMAC e de uso único em vez de armazenado**: o código de 6 dígitos é calculado por HMAC-SHA256 (chave `app.compra.otp-key`) sobre os dados da compra pendente (rederivado a partir dos valores lidos do banco) e recalculado na confirmação, em vez de ser guardado. A chave é distinta do segredo do JWT. Um hash unidirecional impediria exibir o código ao colaborador, e guardar o código em claro deixaria um segredo reversível no banco. Esse mecanismo **substitui o SMS** que existiria num fluxo real, e é uma simplificação de estudo, não um desenho recomendado para uso real.
 
@@ -258,17 +258,17 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 ### Concorrência, ordem de locks e defesa em profundidade
 
-- **Bloqueio pessimista na carteira**: crédito (`WalletService`), compra (`PurchaseService`) e estorno (`ReversalTransactionService`) executam `SELECT ... FROM carteira WHERE id = ? FOR UPDATE` via `JdbcTemplate` (SQL literal, sem cache L1).
+- **Bloqueio pessimista na carteira**: crédito (`WalletService`), criação e confirmação de compra e estorno (`ReversalTransactionService`) executam `SELECT ... FROM carteira WHERE id = ? FOR UPDATE` via `JdbcTemplate` (SQL literal, sem cache L1).
 - **Lock transacional de idempotência**: a compra adquire `pg_advisory_xact_lock(hash64(estabelecimento_id, idempotency_key))` antes de consultar `compra_idempotencia`.
 - **Timeout configurável (`app.wallet.lock-timeout`)**: padrão **`5s`** (configurável por propriedade; `SET LOCAL lock_timeout`), convertendo `SQLState 55P03` em `503 Service Unavailable` (`ProblemDetail`).
-- **Ordem fixa sem deadlock**: a compra sempre adquire `advisory → carteira`; a confirmação de compra pendente adquire `advisory → compra_pendente → carteira`; estorno e crédito adquirem apenas `carteira`. Como nenhuma operação inverte essa ordem e o `INSERT` em `lancamento` adquire `FOR KEY SHARE` na mesma linha de `carteira` já bloqueada por `FOR UPDATE`, operações concorrentes serializam sem deadlock.
+- **Ordem das travas**: uma compra nova segue `advisory → carteira` e a confirmação segue `advisory → compra_pendente → carteira`. Crédito e estorno travam a carteira. Essa ordem reduz o risco de deadlock nesses fluxos.
 - **Estorno e índice único parcial (`V6__unique_purchase_reversal.sql`)**: a ordem de validação no estorno é fixa (`404` compra inexistente → `422` tipo `!= DEBITO` → `403` dono diferente, incluindo `uid` sem vínculo de estabelecimento → `FOR UPDATE` na carteira → reconsulta `409` → `INSERT ESTORNO`). Como defesa em profundidade, `uq_lancamento_estornado_id` (`UNIQUE (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL`) garante unicidade no banco; `ReversalService` intercepta `PSQLException` com `SQLState 23505` e constraint exata `uq_lancamento_estornado_id` fora da transação abortada e converte em `409` (relançando outras constraints ou `23503`).
 
 ### Idempotência
 
 - Cabeçalho `Idempotency-Key` obrigatório (1 a 128 caracteres não brancos; fora disso, `400 ProblemDetail`).
-- O hash da requisição é `SHA-256` da string canônica tipada `carteiraId=<id>|valorCentavos=<long>` (replays com JSON reordenado ou reformatado devolvem o mesmo snapshot `201`, não `409`).
-- A consulta de idempotência ocorre **antes** de saldo/categoria; falhas (`400`/`403`/`404`/`422`/`503`) sofrem rollback e **não consomem** a chave.
+- O hash da requisição é `SHA-256` da string canônica tipada `carteiraId=<id>|valorCentavos=<long>`. A ordem dos campos e os espaços no JSON não alteram o hash. Para o mesmo estabelecimento e chave, outro conteúdo gera `409`.
+- Com o mesmo conteúdo, o replay de `POST /compras` consulta a chave sob a trava de idempotência, sem travar a carteira nem reavaliar categoria, saldo ou limite de OTP. Retorna `202` com o mesmo ID e vencimento enquanto a compra está pendente, `409` se venceu ou esgotou as tentativas e `201` se foi concluída.
 - A resposta `201` original é gravada como snapshot imutável em `compra_idempotencia` (com FK para `lancamento` restaurada em `V5`), nunca modificada pelo estorno: um replay tardio após estorno devolve o snapshot original sem novo débito.
 
 ### Autenticação JWT e `ProblemDetail` (RFC 9457)
@@ -279,9 +279,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 ### Spring Boot `4.0.10` e overrides de dependências
 
-- A versão inicial do projeto usava Spring Boot `4.0.2`, mas o scan Trivy no CI sobre os 100 pacotes Java de `/app/app.jar` (`c86e173`) apontou **84 CVEs** do BOM `4.0.2` (`10 CRITICAL`, `32 HIGH`, `35 MEDIUM`, `7 LOW`).
-- Por isso, o parent foi atualizado para **Spring Boot `4.0.10`** (`tomcat 11.0.27`, `spring-framework 7.0.11`, `jackson 3.1.8/2.21.8`, `spring-security 7.0.9`, `logback 1.5.38`, `log4j-api 2.25.5`), mantendo dois overrides em `pom.xml`: `postgresql.version=42.7.15` (BOM traz `42.7.14`) e `hibernate.version=7.2.26.Final` (BOM traz `7.2.25.Final`).
-- Após a atualização (`8dac450` e seguintes), o job `dependency-scan` reporta **0 vulnerabilidades** nos 100 pacotes Java analisados.
+- O projeto usa **Spring Boot `4.0.10`** (`tomcat 11.0.27`, `spring-framework 7.0.11`, `jackson 3.1.8/2.21.8`, `spring-security 7.0.9`, `logback 1.5.38`, `log4j-api 2.25.5`) e mantém dois overrides em `pom.xml`: `postgresql.version=42.7.15` (BOM traz `42.7.14`) e `hibernate.version=7.2.26.Final` (BOM traz `7.2.25.Final`).
 
 ## Limites conhecidos (lista honesta)
 
@@ -296,13 +294,12 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **O teto limita, mas não elimina, o palpite do OTP**: estimativa (hipótese, não medida) de cerca de 5 pendentes por 5 minutos por carteira, com 3 tentativas cada: 15 palpites contra 10^6 códigos, ~1,5e-5 por janela. Sob ataque contínuo, algo da ordem de 0,4% ao dia por carteira-alvo, e só com estabelecimentos cooperando (o teto por estabelecimento é 2).
 - **Colaborador esgota a própria pendente**: 3 erros de código esgotam a pendente, que segue ocupando 1 das 2 vagas por 5 minutos. O `409` do teto e o `409` de chave/pendente expirada têm o mesmo status e se distinguem pelo `detail`.
 - **Chave do OTP distinta e rotação**: `app.compra.otp-key` precisa ser diferente de `JWT_SECRET` (o boot recusa chaves iguais) e ter ao menos 32 bytes. Após a troca da chave, a listagem e a confirmação recalculam o OTP com a nova chave. Consulte a listagem novamente antes de confirmar a compra, pois o código anterior pode ter mudado. A troca preserva a pendência e seu prazo de validade. Uma instância pública, num novo deploy, precisa de chave própria; os valores de `.env.example`, Compose e CI são apenas exemplos.
-- **Mudar `otp-limite-centavos` entre versões**: o limite define se uma compra vira pendente (`202`) ou é debitada direto (`201`). Alterá-lo pode fazer o replay de uma chave antiga divergir do resultado original.
+- **Mudança de `otp-limite-centavos`**: o novo limite só se aplica à criação de compras com chaves ainda livres.
 - **App iOS sem suporte a compra de valor alto**: o app atual não trata compra `>=` limite (`202`, sem recibo), nem renova a sessão por refresh, nem diferencia o `401` de código OTP errado de sessão expirada. Isso depende da Fase 3 do app, que também precisa de refresh em requisição única (single-flight) para não disparar a colisão conservadora descrita acima. Até lá, o app volta ao login a cada 15 minutos.
-- **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa). Os mecanismos de concorrência (`FOR UPDATE` da carteira, `FOR UPDATE` do estorno, reconsulta pós-lock, índice único parcial V6 e `pg_advisory_xact_lock`) foram verificados por provas de remoção/mutação executadas e relatadas durante a revisão do projeto.
+- **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa).
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
-- **Testes de crédito concorrente**: provam ausência de deadlock e soma exata dos lançamentos; a exclusividade do `FOR UPDATE` é comprovada nos testes determinísticos com `FOR SHARE` e leitura pós-lock.
+- **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
 - **Scan SCA (`dependency-scan`)**: informativo (`exit-code: 0`, não bloqueia build), usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
-- **Docker Compose nativo**: validado no runner `ubuntu-latest` do GitHub Actions (`compose-smoke`), não diretamente no host local de desenvolvimento (onde o plugin nativo `docker compose` não está instalado; no host a validação usou `docker:cli` contra o daemon Colima).
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
 - **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de 3 tentativas vale por compra pendente, não por origem).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
