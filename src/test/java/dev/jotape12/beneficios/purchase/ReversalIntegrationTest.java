@@ -309,6 +309,7 @@ class ReversalIntegrationTest {
                 throw new IllegalStateException(exception);
             }
         }));
+        Throwable primaryFailure = null;
         try {
             assertThat(reversalInserted.await(5, TimeUnit.SECONDS)).isTrue();
             Future<MvcResult> request = executor.submit(() -> reverse(ESTABLISHMENT, purchaseId).andReturn());
@@ -317,12 +318,26 @@ class ReversalIntegrationTest {
             assertThat(request.get(8, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(409);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lancamento WHERE lancamento_estornado_id = ?",
                     Integer.class, purchaseId)).isEqualTo(1);
+        } catch (Throwable failure) {
+            primaryFailure = failure;
+            throw failure;
         } finally {
             releaseHolder.countDown();
-            holder.get(10, TimeUnit.SECONDS);
-            executor.shutdownNow();
-            jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_lancamento_estornado_id "
-                    + "ON lancamento (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL");
+            try {
+                holder.get(10, TimeUnit.SECONDS);
+            } catch (Throwable cleanupFailure) {
+                if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+                else throw cleanupFailure;
+            } finally {
+                executor.shutdownNow();
+            }
+            try {
+                jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_lancamento_estornado_id "
+                        + "ON lancamento (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL");
+            } catch (Throwable indexFailure) {
+                if (primaryFailure != null) primaryFailure.addSuppressed(indexFailure);
+                else throw indexFailure;
+            }
         }
     }
 
