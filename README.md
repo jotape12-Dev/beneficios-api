@@ -7,6 +7,28 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 - **O que é**: projeto de estudo e portfólio técnico focado em modelagem financeira em livro-razão (valores inteiros em centavos), controle de concorrência com bloqueio pessimista, idempotência com snapshot imutável, estorno único, autenticação/autorização por perfil com JWT, erros padronizados em `ProblemDetail` (RFC 9457), testes com PostgreSQL real e pipeline de CI (testes, smoke de Docker Compose e scan SCA informativo).
 - **O que NÃO é**: não é um sistema em produção, não foi validado em ambiente de produção e não representa nenhuma empresa real. Todos os usuários, senhas, carteiras e segredos de exemplo são 100% fictícios. O escopo deste repositório é exclusivamente a API REST (sem app mobile, Kafka, Redis ou microsserviços).
 
+## Demonstração pública
+
+Há uma instância de demonstração publicada pelo dono do projeto em **https://beneficios-api-production.up.railway.app**.
+
+- Swagger UI: https://beneficios-api-production.up.railway.app/swagger-ui/index.html
+- OpenAPI: https://beneficios-api-production.up.railway.app/v3/api-docs
+
+**Aviso honesto:**
+- É uma demonstração de estudo, com dados fictícios. **Não é produção.**
+- Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
+- Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
+- Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
+- Este README não afirma versão implantada, número de instâncias nem desempenho dessa instância.
+
+Exemplo (login com o usuário fictício de RH):
+
+```bash
+curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"rh.demo@example.invalid","password":"password"}'
+```
+
 ## Endpoints
 
 | Método | Rota | Perfil | Regra principal |
