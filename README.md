@@ -2,10 +2,17 @@
 
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
+> **Resumo**
+> - **Testes**: <!-- TESTES_N: número real após ./mvnw verify, preencher depois da Parte B --> testes automatizados com PostgreSQL real (Testcontainers), sem H2.
+> - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
+> - **Concorrência**: um teste dispara 20 compras simultâneas contra saldo para apenas 5; o resultado esperado é exatamente 5 sucessos e saldo nunca negativo.
+> - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
+> - **App iOS** que consome esta API (repositório separado): https://github.com/jotape12-Dev/beneficios-ios
+
 ## O que é e o que NÃO é
 
 - **O que é**: projeto de estudo e portfólio técnico focado em modelagem financeira em livro-razão (valores inteiros em centavos), controle de concorrência com bloqueio pessimista, idempotência com snapshot imutável, estorno único, autenticação/autorização por perfil com JWT, erros padronizados em `ProblemDetail` (RFC 9457), testes com PostgreSQL real e pipeline de CI (testes, smoke de Docker Compose e scan SCA informativo).
-- **O que NÃO é**: não é um sistema em produção, não foi validado em ambiente de produção e não representa nenhuma empresa real. Todos os usuários, senhas, carteiras e segredos de exemplo são 100% fictícios. O escopo deste repositório é exclusivamente a API REST (sem app mobile, Kafka, Redis ou microsserviços).
+- **O que NÃO é**: não é um sistema em uso real, não foi validado fora do ambiente local e do CI e não representa nenhuma empresa real. Todos os usuários, senhas, carteiras e segredos de exemplo são 100% fictícios. O escopo deste repositório é a API REST (sem Kafka, Redis ou microsserviços); o cliente mobile fica em outro repositório: [beneficios-ios](https://github.com/jotape12-Dev/beneficios-ios).
 
 ## Demonstração pública
 
@@ -15,7 +22,8 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 - OpenAPI: https://beneficios-api-production.up.railway.app/v3/api-docs
 
 **Aviso honesto:**
-- É uma demonstração de estudo, com dados fictícios. **Não é produção.**
+- É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
+- A instância pública pode estar numa versão anterior deste código (por exemplo, sem refresh token nem confirmação por OTP) até o dono do projeto decidir um novo deploy; este README não afirma qual versão está no ar.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
@@ -173,6 +181,15 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 ## Decisões
 
+### Decisões: o porquê
+
+- **Livro-razão em vez de saldo mutável**: o saldo é a soma dos lançamentos, e o histórico nunca é reescrito. Uma coluna `saldo` atualizada in loco seria mais simples de ler, mas perderia a trilha de auditoria e abriria espaço para divergência entre saldo e movimentos.
+- **Centavos inteiros em vez de decimais**: `BIGINT`/`long` não têm erro de arredondamento e a soma é exata. `double`/`float` acumulam erro, e `NUMERIC`/`BigDecimal` exigiriam política de escala em toda a API sem ganho para valores que já são múltiplos de 1 centavo.
+- **Lock pessimista (`SELECT ... FOR UPDATE`) em vez de otimista**: numa carteira disputada por compras simultâneas, o lock otimista (coluna de versão) faria as transações perdedoras falharem e repetirem, e o saldo só seria conferido no commit. Com o lock pessimista as operações se enfileiram, o saldo é revalidado dentro do lock e o resultado é determinístico; o custo é espera, limitada por `lock_timeout` (`503` se estourar).
+- **Idempotência com snapshot em vez de apenas deduplicar**: ao repetir a mesma `Idempotency-Key` com o mesmo corpo, o cliente recebe a resposta `201` original, gravada e imutável, e não um erro. Assim um retry após timeout é seguro, e a mesma chave com corpo diferente é `409`, nunca uma segunda compra.
+- **Refresh token rotativo em vez de JWT longo**: o access token vale poucos minutos e o refresh é opaco, guardado só como SHA-256 e trocado a cada uso. Reapresentar um refresh já usado revoga a família inteira, o que limita o dano de um vazamento; a alternativa, um JWT de vida longa, não pode ser revogado antes de expirar.
+- **OTP derivado por HMAC e de uso único em vez de armazenado**: o código de 6 dígitos é calculado por HMAC-SHA256 (chave `app.compra.otp-key`) sobre os dados da compra pendente e recalculado na confirmação, em vez de ser guardado. Um hash unidirecional impediria exibir o código ao colaborador, e guardar o código em claro deixaria um segredo reversível no banco. Esse mecanismo **substitui o SMS** que existiria num fluxo real, e é uma simplificação de estudo, não um desenho recomendado para uso real.
+
 ### Por que livro-razão (ledger) e centavos (`long`)
 
 - Valores monetários são sempre inteiros em centavos (`BIGINT` no PostgreSQL, `long` em Java), nunca `double`/`float`, com validação `@Positive` na API e `CHECK (valor_centavos > 0)` no banco.
@@ -203,25 +220,28 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 ### Spring Boot `4.0.10` e overrides de dependências
 
-- O briefing inicial fixava Spring Boot `4.0.2`, mas o scan Trivy no CI sobre os 100 pacotes Java de `/app/app.jar` (`c86e173`) apontou **84 CVEs** do BOM `4.0.2` (`10 CRITICAL`, `32 HIGH`, `35 MEDIUM`, `7 LOW`).
-- Por decisão do usuário, o parent foi atualizado para **Spring Boot `4.0.10`** (`tomcat 11.0.27`, `spring-framework 7.0.11`, `jackson 3.1.8/2.21.8`, `spring-security 7.0.9`, `logback 1.5.38`, `log4j-api 2.25.5`), mantendo dois overrides em `pom.xml`: `postgresql.version=42.7.15` (BOM traz `42.7.14`) e `hibernate.version=7.2.26.Final` (BOM traz `7.2.25.Final`).
+- A versão inicial do projeto usava Spring Boot `4.0.2`, mas o scan Trivy no CI sobre os 100 pacotes Java de `/app/app.jar` (`c86e173`) apontou **84 CVEs** do BOM `4.0.2` (`10 CRITICAL`, `32 HIGH`, `35 MEDIUM`, `7 LOW`).
+- Por isso, o parent foi atualizado para **Spring Boot `4.0.10`** (`tomcat 11.0.27`, `spring-framework 7.0.11`, `jackson 3.1.8/2.21.8`, `spring-security 7.0.9`, `logback 1.5.38`, `log4j-api 2.25.5`), mantendo dois overrides em `pom.xml`: `postgresql.version=42.7.15` (BOM traz `42.7.14`) e `hibernate.version=7.2.26.Final` (BOM traz `7.2.25.Final`).
 - Após a atualização (`8dac450` e seguintes), o job `dependency-scan` reporta **0 vulnerabilidades** nos 100 pacotes Java analisados.
 
 ## Limites conhecidos (lista honesta)
 
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
-- **JWT stateless de 1h sem revogação/refresh e HS256 simétrico**: tokens permanecem válidos até expirar; HS256 foi adotado por ser monolito de estudo com emissor e verificador únicos.
+- **Access token em voo não é revogado (15 min)**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
+- **Colisão conservadora no refresh**: se duas requisições concorrentes usam o mesmo refresh token, uma vence e a outra é tratada como reuso, revogando a família inteira, inclusive o par novo da vencedora. É uma política conservadora aceita; o cliente volta ao login.
+- **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
+- **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa). Os mecanismos de concorrência (`FOR UPDATE` da carteira, `FOR UPDATE` do estorno, reconsulta pós-lock, índice único parcial V6 e `pg_advisory_xact_lock`) foram verificados por provas de remoção/mutação executadas e relatadas durante a revisão do projeto.
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: provam ausência de deadlock e soma exata dos lançamentos; a exclusividade do `FOR UPDATE` é comprovada nos testes determinísticos com `FOR SHARE` e leitura pós-lock.
 - **Scan SCA (`dependency-scan`)**: informativo (`exit-code: 0`, não bloqueia build), usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
 - **Docker Compose nativo**: validado no runner `ubuntu-latest` do GitHub Actions (`compose-smoke`), não diretamente no host local de desenvolvimento (onde o plugin nativo `docker compose` não está instalado; no host a validação usou `docker:cli` contra o daemon Colima).
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
-- **Sem rate limiting**: nenhum controle de taxa por IP ou usuário.
+- **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de 3 tentativas vale por compra pendente, não por origem).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
 - **Swagger UI / OpenAPI públicos e imagens sem digest**: `/v3/api-docs/**` e `/swagger-ui/**` são `permitAll()` em qualquer perfil (usados também no `HEALTHCHECK`), e as imagens base Docker usam tags móveis sem `@sha256`.
-- **Sem app mobile e nada verificado em produção**: escopo restrito à API REST monolítica com PostgreSQL em ambiente local e CI.
+- **Verificação restrita a ambiente local e CI**: escopo da API REST monolítica com PostgreSQL; o app iOS é mantido em outro repositório e não é coberto pelos testes deste.
 - **Histórico git**: commits anteriores do histórico mantêm endereços `noreply` de contas homônimas no GitHub; os commits mais recentes utilizam identidade sintética neutra (`example.invalid`).
 
 ## CI (GitHub Actions)
