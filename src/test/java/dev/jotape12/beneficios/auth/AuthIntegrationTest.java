@@ -92,6 +92,7 @@ class AuthIntegrationTest {
         registry.add("DB_USERNAME", POSTGRES::getUsername);
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> TEST_JWT_SECRET);
+        registry.add("COMPRA_OTP_KEY", () -> "test-only-otp-secret-different-and-at-least-32-bytes");
         registry.add("app.wallet.lock-timeout", () -> "2s");
     }
 

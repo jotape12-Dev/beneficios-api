@@ -54,6 +54,7 @@ class RefreshTokenIntegrationTest {
         registry.add("DB_USERNAME", POSTGRES::getUsername);
         registry.add("DB_PASSWORD", POSTGRES::getPassword);
         registry.add("JWT_SECRET", () -> "test-only-secret-with-at-least-48-bytes-long-for-hmac");
+        registry.add("COMPRA_OTP_KEY", () -> "test-only-otp-secret-different-and-at-least-32-bytes");
         registry.add("app.jwt.refresh-ttl", () -> "PT1H");
         registry.add("app.jwt.refresh-absolute-ttl", () -> "PT90M");
     }

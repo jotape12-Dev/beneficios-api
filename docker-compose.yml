@@ -26,6 +26,10 @@ services:
       DB_USERNAME: ${DB_USERNAME:-beneficios}
       DB_PASSWORD: ${DB_PASSWORD:?Defina DB_PASSWORD no ambiente ou no arquivo .env}
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no ambiente ou no arquivo .env}
+      COMPRA_OTP_KEY: ${COMPRA_OTP_KEY:?Defina COMPRA_OTP_KEY no ambiente ou no arquivo .env}
+      COMPRA_OTP_LIMITE_CENTAVOS: ${COMPRA_OTP_LIMITE_CENTAVOS:-20000}
+      COMPRA_OTP_TTL: ${COMPRA_OTP_TTL:-PT5M}
+      COMPRA_OTP_MAX_TENTATIVAS: ${COMPRA_OTP_MAX_TENTATIVAS:-3}
     ports:
       - "${SERVER_PORT:-8080}:8080"
     depends_on:
