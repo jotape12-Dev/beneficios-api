@@ -1,6 +1,7 @@
 package dev.jotape12.beneficios.api;
 
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
+import dev.jotape12.beneficios.auth.InvalidRefreshTokenException;
 import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
 import dev.jotape12.beneficios.purchase.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.purchase.PurchaseConflictException;
@@ -31,6 +32,11 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidCredentialsException.class)
     ResponseEntity<ProblemDetail> handleInvalidCredentials(InvalidCredentialsException exception) {
+        return problem(HttpStatus.UNAUTHORIZED, exception.getMessage());
+    }
+
+    @ExceptionHandler(InvalidRefreshTokenException.class)
+    ResponseEntity<ProblemDetail> handleInvalidRefreshToken(InvalidRefreshTokenException exception) {
         return problem(HttpStatus.UNAUTHORIZED, exception.getMessage());
     }
 

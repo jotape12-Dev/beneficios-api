@@ -31,7 +31,7 @@ public class SecurityConfiguration {
                 .requestCache(cache -> cache.disable())
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                        .requestMatchers("/auth/login", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                        .requestMatchers("/auth/login", "/auth/refresh", "/auth/logout", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                         .permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(errors -> errors
@@ -40,10 +40,18 @@ public class SecurityConfiguration {
                         .accessDeniedHandler((request, response, exception) -> writeProblem(
                                 jsonMapper, response, HttpStatus.FORBIDDEN, "Acesso negado")))
                 .oauth2ResourceServer(resourceServer -> resourceServer
+                        .bearerTokenResolver(bearerTokenResolver())
                         .authenticationEntryPoint((request, response, exception) -> writeProblem(
                                 jsonMapper, response, HttpStatus.UNAUTHORIZED, "Token inválido ou expirado"))
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())))
                 .build();
+    }
+
+    /** /auth/** é público: um Authorization Bearer expirado ou inválido não pode impedir login/refresh/logout. */
+    static org.springframework.security.oauth2.server.resource.web.BearerTokenResolver bearerTokenResolver() {
+        org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver delegate =
+                new org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver();
+        return request -> request.getRequestURI().startsWith("/auth/") ? null : delegate.resolve(request);
     }
 
     static JwtAuthenticationConverter jwtAuthenticationConverter() {
