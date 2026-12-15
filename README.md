@@ -48,6 +48,8 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Cabeçalho `Idempotency-Key` obrigatório; valida categoria e saldo (`201`/`409`/`422`) |
+| `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`401`/`409`/`422`/`423`) |
+| `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
 
 ### Refresh token rotativo (`/auth/refresh`, `/auth/logout`)
@@ -204,7 +206,29 @@ curl -i -sS -X POST http://localhost:8080/compras \
   -d '{"carteiraId":"10000000-0000-0000-0000-000000000001","valorCentavos":2500}'
 ```
 
-### 7. Estorno (`201`) e segundo estorno (`409 Conflict`)
+### 7. Compra de valor alto e leitura da confirmação (`202 Accepted`)
+
+Valores iguais ou acima de `app.compra.otp-limite-centavos` (padrão `20000`, em centavos) não debitam a carteira no POST. A resposta contém `compraPendenteId` e `expiraEm`; o colaborador autenticado busca o código de seis dígitos em suas confirmações:
+
+```bash
+curl -sS http://localhost:8080/carteiras/me/confirmacoes \
+  -H "Authorization: Bearer ${TOKEN_COLABORADOR}"
+```
+
+### 8. Confirmação da compra (`201 Created`)
+
+Use o `codigo` retornado acima e o `compraPendenteId` da resposta `202`:
+
+```bash
+curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_PENDENTE_ID}/confirmar" \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}" \
+  -H 'Content-Type: application/json' \
+  -d '{"codigo":"000000"}'
+```
+
+O exemplo usa `000000` apenas como formato; envie o valor efetivamente retornado pela API. A confirmação registra um único débito e uma resposta imutável para replay da `Idempotency-Key` original. Código incorreto retorna `401` e persiste a tentativa; a terceira tentativa incorreta esgota aquela pendência (`423` em chamadas seguintes). Falta de saldo retorna `422` sem consumir tentativa. Compra expirada ou já utilizada retorna `409`.
+
+### 9. Estorno (`201`) e segundo estorno (`409 Conflict`)
 
 ```bash
 # Primeiro estorno -> 201 Created (saldo recomposto)
