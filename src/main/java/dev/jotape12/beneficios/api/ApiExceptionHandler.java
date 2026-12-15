@@ -3,8 +3,16 @@ package dev.jotape12.beneficios.api;
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
 import dev.jotape12.beneficios.auth.InvalidRefreshTokenException;
 import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
+import dev.jotape12.beneficios.purchase.ConfirmationCodeInvalidException;
+import dev.jotape12.beneficios.purchase.ConfirmationExpiredException;
+import dev.jotape12.beneficios.purchase.ConfirmationExhaustedException;
+import dev.jotape12.beneficios.purchase.ConfirmationForbiddenException;
+import dev.jotape12.beneficios.purchase.ConfirmationInsufficientBalanceException;
+import dev.jotape12.beneficios.purchase.ConfirmationNotFoundException;
 import dev.jotape12.beneficios.purchase.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.purchase.PurchaseConflictException;
+import dev.jotape12.beneficios.purchase.PendingPurchaseConflictException;
+import dev.jotape12.beneficios.purchase.PendingQuotaExceededException;
 import dev.jotape12.beneficios.purchase.PurchaseRejectedException;
 import dev.jotape12.beneficios.purchase.ReversalConflictException;
 import dev.jotape12.beneficios.purchase.ReversalForbiddenException;
@@ -63,6 +71,46 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(PurchaseRejectedException.class)
     ResponseEntity<ProblemDetail> handlePurchaseRejected(PurchaseRejectedException exception) {
         return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Compra incompatível com a categoria ou saldo disponível");
+    }
+
+    @ExceptionHandler(PendingPurchaseConflictException.class)
+    ResponseEntity<ProblemDetail> handlePendingPurchaseConflict(PendingPurchaseConflictException exception) {
+        return problem(HttpStatus.CONFLICT, "Compra pendente expirada ou usada; informe uma nova Idempotency-Key");
+    }
+
+    @ExceptionHandler(PendingQuotaExceededException.class)
+    ResponseEntity<ProblemDetail> handlePendingQuotaExceeded(PendingQuotaExceededException exception) {
+        return problem(HttpStatus.CONFLICT, "Há confirmações pendentes demais para esta carteira");
+    }
+
+    @ExceptionHandler(ConfirmationNotFoundException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationNotFound(ConfirmationNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Confirmação não encontrada");
+    }
+
+    @ExceptionHandler(ConfirmationForbiddenException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationForbidden(ConfirmationForbiddenException exception) {
+        return problem(HttpStatus.FORBIDDEN, "Acesso negado");
+    }
+
+    @ExceptionHandler(ConfirmationExpiredException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationExpired(ConfirmationExpiredException exception) {
+        return problem(HttpStatus.CONFLICT, "Confirmação expirada ou já utilizada");
+    }
+
+    @ExceptionHandler(ConfirmationExhaustedException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationExhausted(ConfirmationExhaustedException exception) {
+        return problem(HttpStatus.LOCKED, "Confirmação esgotada");
+    }
+
+    @ExceptionHandler(ConfirmationCodeInvalidException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationCodeInvalid(ConfirmationCodeInvalidException exception) {
+        return problem(HttpStatus.UNAUTHORIZED, "Código de confirmação inválido");
+    }
+
+    @ExceptionHandler(ConfirmationInsufficientBalanceException.class)
+    ResponseEntity<ProblemDetail> handleConfirmationInsufficientBalance(ConfirmationInsufficientBalanceException exception) {
+        return problem(HttpStatus.UNPROCESSABLE_ENTITY, "Saldo insuficiente para confirmar a compra");
     }
 
     @ExceptionHandler(ReversalNotFoundException.class)
