@@ -190,8 +190,12 @@ public class RefreshTokenService {
         return new Issued(raw, expiresAt.toInstant());
     }
 
+    /**
+     * Truncado em microssegundos: o PostgreSQL ARREDONDA timestamptz para µs; sem truncar, o valor
+     * devolvido ao cliente (e o min() do teto da família) poderia divergir 1 µs do gravado.
+     */
     private OffsetDateTime now() {
-        return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        return OffsetDateTime.ofInstant(clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS), ZoneOffset.UTC);
     }
 
     static String sha256Hex(String value) {
