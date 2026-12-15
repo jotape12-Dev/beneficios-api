@@ -177,9 +177,10 @@ curl -sS "http://localhost:8080/carteiras/me/extrato?page=0&size=20" \
 ### 4. Compra (`POST /compras`)
 
 ```bash
+CHAVE_COMPRA=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
 COMPRA_ID=$(curl -sS -X POST http://localhost:8080/compras \
   -H "Authorization: Bearer ${TOKEN_ESTAB}" \
-  -H 'Idempotency-Key: compra-demo-0001' \
+  -H "Idempotency-Key: ${CHAVE_COMPRA}" \
   -H 'Content-Type: application/json' \
   -d '{"carteiraId":"10000000-0000-0000-0000-000000000001","valorCentavos":2000}' \
   | tee /dev/stderr | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["lancamentoId"])')
@@ -190,7 +191,7 @@ COMPRA_ID=$(curl -sS -X POST http://localhost:8080/compras \
 ```bash
 curl -sS -X POST http://localhost:8080/compras \
   -H "Authorization: Bearer ${TOKEN_ESTAB}" \
-  -H 'Idempotency-Key: compra-demo-0001' \
+  -H "Idempotency-Key: ${CHAVE_COMPRA}" \
   -H 'Content-Type: application/json' \
   -d '{"carteiraId":"10000000-0000-0000-0000-000000000001","valorCentavos":2000}'
 ```
@@ -200,32 +201,46 @@ curl -sS -X POST http://localhost:8080/compras \
 ```bash
 curl -i -sS -X POST http://localhost:8080/compras \
   -H "Authorization: Bearer ${TOKEN_ESTAB}" \
-  -H 'Idempotency-Key: compra-demo-0001' \
+  -H "Idempotency-Key: ${CHAVE_COMPRA}" \
   -H 'Content-Type: application/json' \
   -d '{"carteiraId":"10000000-0000-0000-0000-000000000001","valorCentavos":2500}'
 ```
 
 ### 7. Compra de valor alto e leitura da confirmação (`202 Accepted`)
 
-Valores iguais ou acima de `app.compra.otp-limite-centavos` (padrão `20000`, em centavos) não debitam a carteira no POST. A resposta contém `compraPendenteId` e `expiraEm`; o colaborador autenticado busca o código de seis dígitos em suas confirmações:
+Com o limite padrão de `20000` centavos, compras a partir desse valor exigem OTP. Após a compra de `2000`, restam `3000` centavos do crédito inicial. O RH acrescenta `20000` para cobrir a nova compra. O estabelecimento usa uma chave nova e recebe o ID e o vencimento da pendência, ainda sem débito.
 
 ```bash
-curl -sS http://localhost:8080/carteiras/me/confirmacoes \
-  -H "Authorization: Bearer ${TOKEN_COLAB}"
+curl -fsS -X POST http://localhost:8080/carteiras/10000000-0000-0000-0000-000000000001/creditos \
+  -H "Authorization: Bearer ${TOKEN_RH}" \
+  -H 'Content-Type: application/json' \
+  -d '{"valorCentavos":20000}'
+
+CHAVE_COMPRA_ALTA=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+COMPRA_PENDENTE_ID=$(curl -fsS -X POST http://localhost:8080/compras \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}" \
+  -H "Idempotency-Key: ${CHAVE_COMPRA_ALTA}" \
+  -H 'Content-Type: application/json' \
+  -d '{"carteiraId":"10000000-0000-0000-0000-000000000001","valorCentavos":20000}' \
+  | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["compraPendenteId"])')
+
+CODIGO=$(curl -fsS http://localhost:8080/carteiras/me/confirmacoes \
+  -H "Authorization: Bearer ${TOKEN_COLAB}" \
+  | python3 -I -c 'import json,sys; print(next(p["codigo"] for p in json.load(sys.stdin) if p["compraPendenteId"] == sys.argv[1]))' "$COMPRA_PENDENTE_ID")
 ```
 
 ### 8. Confirmação da compra (`201 Created`)
 
-Use o `codigo` retornado acima e o `compraPendenteId` da resposta `202`:
+O estabelecimento envia o código consultado pelo colaborador antes de vencer o prazo padrão de cinco minutos.
 
 ```bash
 curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_PENDENTE_ID}/confirmar" \
   -H "Authorization: Bearer ${TOKEN_ESTAB}" \
   -H 'Content-Type: application/json' \
-  -d '{"codigo":"000000"}'
+  -d "{\"codigo\":\"${CODIGO}\"}"
 ```
 
-O exemplo usa `000000` apenas como formato; envie o valor efetivamente retornado pela API. A confirmação registra um único débito e uma resposta imutável para replay da `Idempotency-Key` original. Código incorreto retorna `401` e persiste a tentativa; a terceira tentativa incorreta esgota aquela pendência (`423` em chamadas seguintes). Falta de saldo retorna `422` sem consumir tentativa. Compra expirada ou já utilizada retorna `409`.
+A confirmação registra um único débito e uma resposta imutável para replay da `Idempotency-Key` original. Código incorreto retorna `401` e persiste a tentativa; a terceira tentativa incorreta esgota aquela pendência (`423` em chamadas seguintes). Falta de saldo retorna `422` sem consumir tentativa. Compra expirada ou já utilizada retorna `409`.
 
 ### 9. Estorno (`201`) e segundo estorno (`409 Conflict`)
 
