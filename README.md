@@ -28,6 +28,11 @@ docker compose up -d --build --wait
 ./scripts/demo.sh
 ```
 
+> **Alternativa para host sem o plugin `docker compose` (ex.: Colima sem plugin nativo)**: substitua o passo 2 pelo container oficial `docker:cli` apontando para o socket local:
+> ```bash
+> docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":"$PWD" -w "$PWD" docker:cli compose up -d --build --wait
+> ```
+
 - A API responde em `http://localhost:8080` e o Swagger UI em `http://localhost:8080/swagger-ui.html`.
 - Para encerrar e remover containers e volumes: `docker compose down -v`.
 - **Segredos**: `DB_PASSWORD` e `JWT_SECRET` são obrigatórios via ambiente ou `.env` (sem valores padrão no `docker-compose.yml`). Nunca versione `.env`.
@@ -185,7 +190,8 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
 - **JWT stateless de 1h sem revogação/refresh e HS256 simétrico**: tokens permanecem válidos até expirar; HS256 foi adotado por ser monolito de estudo com emissor e verificador únicos.
-- **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (e validado manualmente por remoção temporária da reconsulta), não por corrida real com a reconsulta ativa.
+- **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa). Os mecanismos de concorrência (`FOR UPDATE` da carteira, `FOR UPDATE` do estorno, reconsulta pós-lock, índice único parcial V6 e `pg_advisory_xact_lock`) foram verificados por provas de remoção/mutação executadas e relatadas durante a revisão do projeto.
+- **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: provam ausência de deadlock e soma exata dos lançamentos; a exclusividade do `FOR UPDATE` é comprovada nos testes determinísticos com `FOR SHARE` e leitura pós-lock.
 - **Scan SCA (`dependency-scan`)**: informativo (`exit-code: 0`, não bloqueia build), usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
 - **Docker Compose nativo**: validado no runner `ubuntu-latest` do GitHub Actions (`compose-smoke`), não diretamente no host local de desenvolvimento (onde o plugin nativo `docker compose` não está instalado; no host a validação usou `docker:cli` contra o daemon Colima).
