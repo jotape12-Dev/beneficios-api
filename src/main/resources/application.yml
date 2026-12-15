@@ -26,6 +26,9 @@ app:
     lock-timeout: ${WALLET_LOCK_TIMEOUT:5s}
   jwt:
     secret: ${JWT_SECRET}
+    access-ttl: ${JWT_ACCESS_TTL:PT15M}
+    refresh-ttl: ${JWT_REFRESH_TTL:P7D}
+    refresh-absolute-ttl: ${JWT_REFRESH_ABSOLUTE_TTL:P30D}
 
 springdoc:
   swagger-ui:
