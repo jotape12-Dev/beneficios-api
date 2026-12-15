@@ -481,15 +481,24 @@ class OtpPurchaseIntegrationTest {
 
     @Test
     void otpCodesAndBearerTokensNeverAppearInLogsOrToString(CapturedOutput output) throws Exception {
+        MvcResult login = http.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"estabelecimento.demo@example.invalid\",\"password\":\"password\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String loginBody = login.getResponse().getContentAsString();
+        String accessToken = com.jayway.jsonpath.JsonPath.read(loginBody, "$.accessToken");
+        String refreshToken = com.jayway.jsonpath.JsonPath.read(loginBody, "$.refreshToken");
+        String establishmentAuthorization = bearer(accessToken);
+
         credit(wallet, 50_000);
-        UUID pendingId = pendingId(purchase(ESTABLISHMENT, "otp-no-log", wallet, 20_000)
+        UUID pendingId = pendingId(purchaseWithAuthorization(establishmentAuthorization,
+                "otp-no-log", wallet, 20_000)
                 .andExpect(status().isAccepted()).andReturn());
-        String code = confirmationCode(pendingId);
-        String bearerToken = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+        String collaboratorToken = token(UserProfile.COLABORADOR, collaborator);
+        String code = confirmationCode(pendingId, bearer(collaboratorToken));
 
-        confirm(ESTABLISHMENT, pendingId, code).andExpect(status().isCreated());
+        confirmWithAuthorization(establishmentAuthorization, pendingId, code).andExpect(status().isCreated());
 
-        assertThat(output.getAll()).doesNotContain(code, bearerToken, OTP_KEY);
+        assertThat(output.getAll()).doesNotContain(code, accessToken, refreshToken, collaboratorToken, OTP_KEY);
         assertThat(new dev.jotape12.beneficios.purchase.ConfirmationView(pendingId, ESTABLISHMENT,
                 "REFEICAO", 20_000, code, clock.instant().plus(Duration.ofMinutes(5))).toString())
                 .doesNotContain(code);
@@ -566,15 +575,25 @@ class OtpPurchaseIntegrationTest {
 
     private org.springframework.test.web.servlet.ResultActions purchase(UUID establishment, String key,
             UUID targetWallet, long amount) throws Exception {
-        return http.perform(post("/compras").header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, establishment)))
+        return purchaseWithAuthorization(bearer(token(UserProfile.ESTABELECIMENTO, establishment)),
+                key, targetWallet, amount);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions purchaseWithAuthorization(String authorization, String key,
+            UUID targetWallet, long amount) throws Exception {
+        return http.perform(post("/compras").header("Authorization", authorization)
                 .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"carteiraId\":\"" + targetWallet + "\",\"valorCentavos\":" + amount + "}"));
     }
 
     private org.springframework.test.web.servlet.ResultActions confirm(UUID establishment, UUID pendingId, String code)
             throws Exception {
-        return http.perform(post("/compras/{id}/confirmar", pendingId)
-                .header("Authorization", bearer(token(UserProfile.ESTABELECIMENTO, establishment)))
+        return confirmWithAuthorization(bearer(token(UserProfile.ESTABELECIMENTO, establishment)), pendingId, code);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions confirmWithAuthorization(String authorization,
+            UUID pendingId, String code) throws Exception {
+        return http.perform(post("/compras/{id}/confirmar", pendingId).header("Authorization", authorization)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"codigo\":\"" + code + "\"}"));
     }
 
@@ -583,8 +602,12 @@ class OtpPurchaseIntegrationTest {
     }
 
     private String confirmationCode(UUID pendingId) throws Exception {
+        return confirmationCode(pendingId, bearer(token(UserProfile.COLABORADOR, collaborator)));
+    }
+
+    private String confirmationCode(UUID pendingId, String authorization) throws Exception {
         MvcResult response = http.perform(get("/carteiras/me/confirmacoes")
-                        .header("Authorization", bearer(token(UserProfile.COLABORADOR, collaborator))))
+                        .header("Authorization", authorization))
                 .andExpect(status().isOk()).andReturn();
         List<String> codes = com.jayway.jsonpath.JsonPath.read(response.getResponse().getContentAsString(),
                 "$[?(@.compraPendenteId=='" + pendingId + "')].codigo");
