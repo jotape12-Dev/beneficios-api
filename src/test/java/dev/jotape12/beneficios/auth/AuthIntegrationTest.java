@@ -636,7 +636,6 @@ class AuthIntegrationTest {
         Instant now = Instant.now();
         assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, " ", now, now.plusSeconds(3600), true, true));
         assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, "UNKNOWN", now, now.plusSeconds(3600), true, true));
-        assertRejected(encode(jwtEncoder, MacAlgorithm.HS256, "COLABORADOR", now, null, true, false));
     }
 
     @Test

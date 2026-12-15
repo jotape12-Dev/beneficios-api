@@ -60,4 +60,22 @@ class ReversalServiceTest {
         assertThatThrownBy(() -> service.reverse(establishmentId, purchaseId))
                 .isSameAs(violation);
     }
+
+    @Test
+    void propagatesDataIntegrityViolationForForeignKeyError23503() {
+        UUID establishmentId = UUID.randomUUID();
+        long purchaseId = 42L;
+        ReversalTransactionService transactionService = mock(ReversalTransactionService.class);
+        ServerErrorMessage serverError = mock(ServerErrorMessage.class);
+        PSQLException postgresException = mock(PSQLException.class);
+        when(serverError.getConstraint()).thenReturn("uq_lancamento_estornado_id");
+        when(postgresException.getSQLState()).thenReturn("23503");
+        when(postgresException.getServerErrorMessage()).thenReturn(serverError);
+        DataIntegrityViolationException violation = new DataIntegrityViolationException("fk violation", postgresException);
+        when(transactionService.reverse(establishmentId, purchaseId)).thenThrow(violation);
+        ReversalService service = new ReversalService(transactionService);
+
+        assertThatThrownBy(() -> service.reverse(establishmentId, purchaseId))
+                .isSameAs(violation);
+    }
 }
