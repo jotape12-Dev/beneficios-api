@@ -3,7 +3,7 @@
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 > **Resumo**
-> - **Testes**: <!-- TESTES_N: número real após ./mvnw verify, preencher depois da Parte B --> testes automatizados com PostgreSQL real (Testcontainers), sem H2.
+> - **Testes**: 113 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
 > - **Concorrência**: um teste dispara 20 compras simultâneas contra saldo para apenas 5; o resultado esperado é exatamente 5 sucessos e saldo nunca negativo.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
@@ -65,7 +65,6 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 - **TTL absoluto da família**: `app.jwt.refresh-absolute-ttl` (padrão 30 dias, deve ser ≥ `refresh-ttl`; validado no boot). A rotação nunca estende a validade além dele (`expira_em = min(agora + refresh-ttl, teto da família)`).
 - A rotação relê o usuário no banco: usuário desabilitado/inexistente → `401` genérico e a família é revogada; `perfil` e `uid` do novo access vêm do banco, não do token antigo.
 - `/auth/login`, `/auth/refresh` e `/auth/logout` ignoram um cabeçalho `Authorization: Bearer` expirado ou inválido.
-- Não há job de limpeza: `refresh_token` cresce sem purga e cada login cria uma família nova.
 
 ## Como rodar em 3 comandos (Docker Compose)
 
@@ -212,7 +211,7 @@ Valores iguais ou acima de `app.compra.otp-limite-centavos` (padrão `20000`, em
 
 ```bash
 curl -sS http://localhost:8080/carteiras/me/confirmacoes \
-  -H "Authorization: Bearer ${TOKEN_COLABORADOR}"
+  -H "Authorization: Bearer ${TOKEN_COLAB}"
 ```
 
 ### 8. Confirmação da compra (`201 Created`)
@@ -263,7 +262,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Bloqueio pessimista na carteira**: crédito (`WalletService`), compra (`PurchaseService`) e estorno (`ReversalTransactionService`) executam `SELECT ... FROM carteira WHERE id = ? FOR UPDATE` via `JdbcTemplate` (SQL literal, sem cache L1).
 - **Lock transacional de idempotência**: a compra adquire `pg_advisory_xact_lock(hash64(estabelecimento_id, idempotency_key))` antes de consultar `compra_idempotencia`.
 - **Timeout configurável (`app.wallet.lock-timeout`)**: padrão **`5s`** (configurável por propriedade; `SET LOCAL lock_timeout`), convertendo `SQLState 55P03` em `503 Service Unavailable` (`ProblemDetail`).
-- **Ordem fixa sem deadlock**: a compra sempre adquire `advisory → carteira`; estorno e crédito adquirem apenas `carteira`. Como nenhuma operação inverte essa ordem e o `INSERT` em `lancamento` adquire `FOR KEY SHARE` na mesma linha de `carteira` já bloqueada por `FOR UPDATE`, operações concorrentes serializam sem deadlock.
+- **Ordem fixa sem deadlock**: a compra sempre adquire `advisory → carteira`; a confirmação de compra pendente adquire `advisory → compra_pendente → carteira`; estorno e crédito adquirem apenas `carteira`. Como nenhuma operação inverte essa ordem e o `INSERT` em `lancamento` adquire `FOR KEY SHARE` na mesma linha de `carteira` já bloqueada por `FOR UPDATE`, operações concorrentes serializam sem deadlock.
 - **Estorno e índice único parcial (`V6__unique_purchase_reversal.sql`)**: a ordem de validação no estorno é fixa (`404` compra inexistente → `422` tipo `!= DEBITO` → `403` dono diferente, incluindo `uid` sem vínculo de estabelecimento → `FOR UPDATE` na carteira → reconsulta `409` → `INSERT ESTORNO`). Como defesa em profundidade, `uq_lancamento_estornado_id` (`UNIQUE (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL`) garante unicidade no banco; `ReversalService` intercepta `PSQLException` com `SQLState 23505` e constraint exata `uq_lancamento_estornado_id` fora da transação abortada e converte em `409` (relançando outras constraints ou `23503`).
 
 ### Idempotência
@@ -277,7 +276,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 - `JWT_SECRET` é obrigatório no boot (fail-fast, sem default, não branco, mínimo 32 bytes UTF-8); `NimbusJwtDecoder` fixa `MacAlgorithm.HS256`, exige `exp`, `iat`, `iss = beneficios-api`, `perfil` válido e `uid` UUID, com `clockSkew = 0`.
 - `JwtAuthenticationConverter` mapeia `perfil` → `ROLE_<perfil>`; a identidade do colaborador/estabelecimento vem sempre do claim `uid`, nunca do corpo.
-- Todos os erros HTTP (`400`, `401`, `403`, `404`, `405`, `409`, `415`, `422`, `503`) retornam `application/problem+json;charset=UTF-8` com `detail` sanitizado (`ApiExceptionHandler` + `AuthenticationEntryPoint`/`AccessDeniedHandler`).
+- Todos os erros HTTP (`400`, `401`, `403`, `404`, `405`, `409`, `415`, `422`, `423`, `503`) retornam `application/problem+json;charset=UTF-8` com `detail` sanitizado (`ApiExceptionHandler` + `AuthenticationEntryPoint`/`AccessDeniedHandler`).
 
 ### Spring Boot `4.0.10` e overrides de dependências
 
@@ -290,13 +289,16 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
 - **Access token em voo não é revogado (15 min)**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
-- **Colisão conservadora no refresh**: se duas requisições concorrentes usam o mesmo refresh token, uma vence e a outra é tratada como reuso, revogando a família inteira, inclusive o par novo da vencedora. É uma política conservadora aceita; o cliente volta ao login.
+- **Colisão conservadora no refresh**: refresh concorrente com o mesmo valor revoga a família inteira, e o cliente volta ao login (detalhes na seção do refresh).
 - **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
 - **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
+- **`refresh_token` cresce sem purga**: não há job de limpeza, e cada login cria uma família nova.
 - **Teto de pendentes e negação de serviço limitada**: para conter tentativa de adivinhar o OTP (6 dígitos, 3 tentativas por pendente), há no máximo 2 pendentes por (estabelecimento, carteira) e 5 por carteira nos últimos 5 minutos, em qualquer estado exceto confirmada (esgotadas e expiradas continuam contando dentro da janela). Excedido o teto, a criação responde `409`. Consequência aceita: um estabelecimento pode ocupar as vagas de uma carteira por até 5 minutos. Não há rate limit geral.
+- **Teto de pendentes disputa a trava da carteira**: criar uma pendente (`POST /compras` com valor `>=` limite) trava a carteira para contar o teto e compete com compras e créditos legítimos; com `lock_timeout` de 5 s, a espera excedida vira `503`.
+- **O teto limita, mas não elimina, o palpite do OTP**: estimativa (hipótese, não medida) de cerca de 5 pendentes por 5 minutos por carteira, com 3 tentativas cada: 15 palpites contra 10^6 códigos, ~1,5e-5 por janela. Sob ataque contínuo, algo da ordem de 0,4% ao dia por carteira-alvo, e só com estabelecimentos cooperando (o teto por estabelecimento é 2).
+- **Colaborador esgota a própria pendente**: 3 erros de código esgotam a pendente, que segue ocupando 1 das 2 vagas por 5 minutos. O `409` do teto e o `409` de chave/pendente expirada têm o mesmo status e se distinguem pelo `detail`.
 - **Chave do OTP distinta e rotação**: `app.compra.otp-key` precisa ser diferente de `JWT_SECRET` (o boot recusa chaves iguais) e ter ao menos 32 bytes. Trocar a chave invalida as pendentes abertas, porque o código é rederivado a cada leitura. Uma instância pública, num novo deploy, precisa de chave própria; os valores de `.env.example`, Compose e CI são apenas exemplos.
 - **Mudar `otp-limite-centavos` entre versões**: o limite define se uma compra vira pendente (`202`) ou é debitada direto (`201`). Alterá-lo pode fazer o replay de uma chave antiga divergir do resultado original.
-- **TTL absoluto do refresh**: cada rotação renova o refresh por `app.jwt.refresh-ttl` (padrão 7 dias), mas nunca além do limite absoluto da família, `app.jwt.refresh-absolute-ttl` (padrão 30 dias, contado da raiz). Passado esse limite, é preciso novo login. O refresh relê o usuário no banco: usuário desabilitado ou inexistente recebe `401` genérico e a família é revogada.
 - **App iOS sem suporte a compra de valor alto**: o app atual não trata compra `>=` limite (`202`, sem recibo), nem renova a sessão por refresh, nem diferencia o `401` de código OTP errado de sessão expirada. Isso depende da Fase 3 do app, que também precisa de refresh em requisição única (single-flight) para não disparar a colisão conservadora descrita acima. Até lá, o app volta ao login a cada 15 minutos.
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa). Os mecanismos de concorrência (`FOR UPDATE` da carteira, `FOR UPDATE` do estorno, reconsulta pós-lock, índice único parcial V6 e `pg_advisory_xact_lock`) foram verificados por provas de remoção/mutação executadas e relatadas durante a revisão do projeto.
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
