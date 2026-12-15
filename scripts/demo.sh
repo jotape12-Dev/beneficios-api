@@ -17,12 +17,11 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Executa requisição HTTP e grava corpo em TMP_DIR/body e headers em TMP_DIR/headers; imprime status HTTP.
 http_call() {
   local method="$1"
   local path="$2"
   shift 2
-  curl -sS -D "${TMP_DIR}/headers" -o "${TMP_DIR}/body" -w '%{http_code}' \
+  curl -sS --connect-timeout 5 -D "${TMP_DIR}/headers" -o "${TMP_DIR}/body" -w '%{http_code}' \
     -X "$method" "${BASE_URL}${path}" "$@"
 }
 
@@ -54,10 +53,30 @@ print(token)
 ' "${TMP_DIR}/body"
 }
 
+get_wallet_balance() {
+  local token="$1"
+  local wallet_id="$2"
+  local status
+  status="$(http_call GET "/carteiras/me/saldo" -H "Authorization: Bearer ${token}")"
+  assert_status "$status" "200" "GET /carteiras/me/saldo"
+  python3 -I -c '
+import json, sys
+items = json.load(open(sys.argv[1]))
+target = sys.argv[2]
+for item in items:
+    if item["carteiraId"] == target:
+        print(item["saldoCentavos"])
+        sys.exit(0)
+sys.exit(1)
+' "${TMP_DIR}/body" "${wallet_id}"
+}
+
 echo "== 0. Verificando API em ${BASE_URL} =="
-status="$(http_call GET "/v3/api-docs")"
+if ! status="$(http_call GET "/v3/api-docs" 2>/dev/null)"; then
+  echo "[ERRO] API indisponível em ${BASE_URL}. Suba a aplicação (ex.: docker compose up -d --build --wait) e tente novamente." >&2
+  exit 1
+fi
 assert_status "$status" "200" "GET /v3/api-docs"
-cp "${TMP_DIR}/body" "${TMP_DIR}/openapi.json"
 echo "[OK] OpenAPI disponível em ${BASE_URL}/v3/api-docs"
 
 echo "== 1. Login nos perfis fictícios (seed local) =="
@@ -75,19 +94,7 @@ assert_status "$status" "201" "POST /carteiras/{id}/creditos"
 echo "[OK] Crédito 201: $(cat "${TMP_DIR}/body")"
 
 echo "== 3. Consulta de saldo (COLABORADOR) =="
-status="$(http_call GET "/carteiras/me/saldo" \
-  -H "Authorization: Bearer ${TOKEN_COLAB}")"
-assert_status "$status" "200" "GET /carteiras/me/saldo"
-SALDO_ANTES="$(python3 -I -c '
-import json, sys
-items = json.load(open(sys.argv[1]))
-target = sys.argv[2]
-for item in items:
-    if item["carteiraId"] == target:
-        print(item["saldoCentavos"])
-        sys.exit(0)
-sys.exit(1)
-' "${TMP_DIR}/body" "${WALLET_REFEICAO}")"
+SALDO_ANTES="$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")"
 echo "[OK] Saldo atual da carteira REFEICAO: ${SALDO_ANTES} centavos"
 
 echo "== 4. Consulta de extrato paginado (COLABORADOR) =="
@@ -127,60 +134,46 @@ assert_status "$status" "201" "POST /compras (replay idempotente)"
 REPLAY_BODY="$(cat "${TMP_DIR}/body")"
 if [[ "${REPLAY_BODY}" != "${COMPRA_SNAPSHOT}" ]]; then
   echo "[ERRO] Replay idempotente divergiu do snapshot original!" >&2
-  echo "  original: ${COMPRA_SNAPSHOT}" >&2
-  echo "  replay:   ${REPLAY_BODY}" >&2
   exit 1
 fi
 echo "[OK] Replay 201 devolveu exatamente o mesmo snapshot sem novo débito."
 
-echo "== 7. Compra com nova chave excedendo saldo (esperado 422 ProblemDetail) =="
-status="$(http_call GET "/carteiras/me/saldo" \
-  -H "Authorization: Bearer ${TOKEN_COLAB}")"
-assert_status "$status" "200" "GET /carteiras/me/saldo (pós-compra)"
-SALDO_DEPOIS="$(python3 -I -c '
-import json, sys
-items = json.load(open(sys.argv[1]))
-target = sys.argv[2]
-for item in items:
-    if item["carteiraId"] == target:
-        print(item["saldoCentavos"])
-        sys.exit(0)
-sys.exit(1)
-' "${TMP_DIR}/body" "${WALLET_REFEICAO}")"
-VALOR_EXCESSIVO="$((SALDO_DEPOIS + 10000))"
+echo "== 7. Mesma Idempotency-Key com corpo diferente (esperado 409) =="
+status="$(http_call POST "/compras" \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}" \
+  -H "Idempotency-Key: ${IDEMP_KEY}" \
+  -H 'Content-Type: application/json' \
+  -d "{\"carteiraId\":\"${WALLET_REFEICAO}\",\"valorCentavos\":2500}")"
+assert_status "$status" "409" "POST /compras (conflito de idempotência)"
+echo "[OK] Conflito 409: $(cat "${TMP_DIR}/body")"
 
+echo "== 8. Compra com nova chave excedendo saldo (esperado 422) =="
+SALDO_POS_COMPRA="$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")"
+VALOR_EXCESSIVO="$((SALDO_POS_COMPRA + 10000))"
 status="$(http_call POST "/compras" \
   -H "Authorization: Bearer ${TOKEN_ESTAB}" \
   -H "Idempotency-Key: demo-saldo-insuficiente-${RUN_SUFFIX}" \
   -H 'Content-Type: application/json' \
   -d "{\"carteiraId\":\"${WALLET_REFEICAO}\",\"valorCentavos\":${VALOR_EXCESSIVO}}")"
 assert_status "$status" "422" "POST /compras (saldo insuficiente)"
-echo "[OK] Saldo insuficiente rejeitado com HTTP 422: $(cat "${TMP_DIR}/body")"
+echo "[OK] Saldo insuficiente 422: $(cat "${TMP_DIR}/body")"
 
-echo "== 8. Estorno condicional (/compras/{id}/estorno) =="
-HAS_REFUND="$(python3 -I -c '
-import json, sys
-spec = json.load(open(sys.argv[1]))
-paths = spec.get("paths", {})
-print("yes" if any(p.startswith("/compras/") and p.endswith("/estorno") for p in paths) else "no")
-' "${TMP_DIR}/openapi.json")"
+echo "== 9. Estorno da compra (ESTABELECIMENTO) =="
+status="$(http_call POST "/compras/${COMPRA_ID}/estorno" \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}")"
+assert_status "$status" "201" "POST /compras/${COMPRA_ID}/estorno"
+echo "[OK] Estorno 201: $(cat "${TMP_DIR}/body")"
 
-if [[ "${HAS_REFUND}" == "yes" ]]; then
-  status="$(http_call POST "/compras/${COMPRA_ID}/estorno" \
-    -H "Authorization: Bearer ${TOKEN_ESTAB}")"
-  if [[ "$status" != "200" && "$status" != "201" ]]; then
-    echo "[ERRO] POST /compras/${COMPRA_ID}/estorno: esperado 200 ou 201, recebido ${status}" >&2
-    cat "${TMP_DIR}/body" >&2 || true
-    exit 1
-  fi
-  echo "[OK] Estorno (${status}): $(cat "${TMP_DIR}/body")"
+echo "== 10. Segundo estorno da mesma compra (esperado 409) =="
+status="$(http_call POST "/compras/${COMPRA_ID}/estorno" \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}")"
+assert_status "$status" "409" "POST /compras/${COMPRA_ID}/estorno (duplicado)"
+echo "[OK] Estorno duplicado 409: $(cat "${TMP_DIR}/body")"
 
-  status="$(http_call POST "/compras/${COMPRA_ID}/estorno" \
-    -H "Authorization: Bearer ${TOKEN_ESTAB}")"
-  assert_status "$status" "409" "POST /compras/${COMPRA_ID}/estorno (estorno duplo)"
-  echo "[OK] Estorno duplo rejeitado com HTTP 409: $(cat "${TMP_DIR}/body")"
-else
-  echo "[INFO] Endpoint /compras/{id}/estorno ainda não disponível no OpenAPI; bloco de estorno pulado."
+SALDO_FINAL="$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")"
+if [[ "${SALDO_FINAL}" != "${SALDO_ANTES}" ]]; then
+  echo "[ERRO] Saldo após estorno (${SALDO_FINAL}) diverge do saldo pré-compra (${SALDO_ANTES})!" >&2
+  exit 1
 fi
-
+echo "[OK] Saldo recomposto após estorno: ${SALDO_FINAL} centavos (igual ao pré-compra)."
 echo "== Demo concluída com sucesso =="
