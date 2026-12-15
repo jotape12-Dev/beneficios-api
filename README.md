@@ -43,7 +43,7 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 |---|---|---|---|
 | `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`401`) |
-| `POST` | `/auth/logout` | Público | Revoga a família do refresh informado; sempre `204`, inclusive para token desconhecido |
+| `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
@@ -56,12 +56,11 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 
 - O refresh token é opaco (256 bits aleatórios, `SecureRandom`) e só o **SHA-256** dele é guardado (`refresh_token.token_hash`); o valor devolvido ao cliente nunca é gravado nem logado.
 - A cada uso o token é **rotacionado**: o antigo é revogado e um novo é emitido na mesma família (`familia_id`). A rotação é um `UPDATE ... WHERE revogado_em IS NULL AND expira_em > agora RETURNING ...` atômico.
-- **Reuso detectado**: apresentar um token já revogado revoga a família inteira (inclusive o par novo) e responde `401`. A revogação é confirmada no banco mesmo com a resposta de erro (o resultado é devolvido como valor e só depois traduzido em `401`, fora da transação).
+- **Reuso detectado**: apresentar um token já revogado revoga todos os refresh tokens da família e responde `401`. A revogação é confirmada no banco mesmo com a resposta de erro (o resultado é devolvido como valor e só depois traduzido em `401`, fora da transação).
 - Token expirado, inexistente, revogado ou reutilizado devolvem a **mesma** resposta (`401`, `Refresh token inválido ou expirado`), sem revelar se o token existe.
-- **Colisão conservadora (consequência aceita):** se duas requisições concorrentes usam o mesmo refresh, uma vence e a outra é tratada como reuso, revogando a família, inclusive o par novo da vencedora. O cliente deve serializar as renovações.
-- Operações sobre uma família (rotação, reuso, logout) são serializadas por um `pg_advisory_xact_lock` da família, tomado antes de qualquer lock de linha; assim, logout ou reuso concorrentes com uma rotação não deixam um par ativo. Com `lock_timeout` (5 s) estourado, a resposta é `503`.
-- `/auth/logout` revoga a família do refresh informado e responde `204` sempre (idempotente). Corpo ausente, em branco ou `refreshToken` com mais de 128 caracteres segue a validação do projeto (`400` em `ProblemDetail`).
-- **O access token em voo continua válido até expirar** (15 min); não há revogação de access token. O app iOS atual **não renova**: volta ao login a cada 15 min até a Fase 3 do app.
+- **Colisão conservadora**: se duas requisições usam o mesmo refresh, a segunda detecta reuso e revoga até o refresh recém-emitido pela primeira. O access token da primeira continua válido até expirar. Serialize as renovações no cliente.
+- Operações sobre uma família (rotação, reuso, logout) são serializadas por um `pg_advisory_xact_lock` da família, tomado antes de qualquer lock de linha.
+- `/auth/logout` é idempotente. Com corpo válido, revoga a família se encontrada e responde `204`. Corpo ausente, `refreshToken` em branco ou com mais de 128 caracteres gera `400`. Se a espera pela trava da família exceder o `lock_timeout` (5 s), a operação retorna `503`.
 - **TTL absoluto da família**: `app.jwt.refresh-absolute-ttl` (padrão 30 dias, deve ser ≥ `refresh-ttl`; validado no boot). A rotação nunca estende a validade além dele (`expira_em = min(agora + refresh-ttl, teto da família)`).
 - A rotação relê o usuário no banco: usuário desabilitado/inexistente → `401` genérico e a família é revogada; `perfil` e `uid` do novo access vêm do banco, não do token antigo.
 - `/auth/login`, `/auth/refresh` e `/auth/logout` ignoram um cabeçalho `Authorization: Bearer` expirado ou inválido.
@@ -150,7 +149,7 @@ curl -sS -X POST http://localhost:8080/auth/refresh -H 'Content-Type: applicatio
 curl -i -sS -X POST http://localhost:8080/auth/refresh -H 'Content-Type: application/json' \
   -d "{\"refreshToken\":\"$REFRESH\"}"
 
-# Logout: sempre 204 (idempotente).
+# Logout com o refresh já revogado: 204.
 curl -i -sS -X POST http://localhost:8080/auth/logout -H 'Content-Type: application/json' \
   -d "{\"refreshToken\":\"$REFRESH\"}"
 ```
@@ -247,7 +246,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Centavos inteiros em vez de decimais**: `BIGINT`/`long` não têm erro de arredondamento e a soma é exata. `double`/`float` acumulam erro, e `NUMERIC`/`BigDecimal` exigiriam política de escala em toda a API sem ganho para valores que já são múltiplos de 1 centavo.
 - **Lock pessimista (`SELECT ... FOR UPDATE`) em vez de otimista**: numa carteira disputada por compras simultâneas, o lock otimista (coluna de versão) faria as transações perdedoras falharem e repetirem, e o saldo só seria conferido no commit. Com o lock pessimista as operações se enfileiram, o saldo é revalidado dentro do lock e o resultado é determinístico; o custo é espera, limitada por `lock_timeout` (`503` se estourar).
 - **Idempotência com snapshot em vez de apenas deduplicar**: ao repetir a mesma `Idempotency-Key` com o mesmo corpo, o cliente recebe a resposta `201` original, gravada e imutável, e não um erro. Assim um retry após timeout é seguro, e a mesma chave com corpo diferente é `409`, nunca uma segunda compra.
-- **Refresh token rotativo em vez de JWT longo**: o access token vale poucos minutos e o refresh é opaco, guardado só como SHA-256 e trocado a cada uso. Reapresentar um refresh já usado revoga a família inteira, o que limita o dano de um vazamento; a alternativa, um JWT de vida longa, não pode ser revogado antes de expirar.
+- **Refresh token rotativo em vez de JWT longo**: o access token vale poucos minutos e o refresh é opaco, guardado só como SHA-256 e trocado a cada uso. Reapresentar um refresh já usado revoga a família inteira, o que limita o dano de um vazamento. Neste projeto, a validação do JWT dispensa consulta a uma lista de revogação.
 - **OTP derivado por HMAC e de uso único em vez de armazenado**: o código de 6 dígitos é calculado por HMAC-SHA256 (chave `app.compra.otp-key`) sobre os dados da compra pendente (rederivado a partir dos valores lidos do banco) e recalculado na confirmação, em vez de ser guardado. A chave é distinta do segredo do JWT. Um hash unidirecional impediria exibir o código ao colaborador, e guardar o código em claro deixaria um segredo reversível no banco. Esse mecanismo **substitui o SMS** que existiria num fluxo real, e é uma simplificação de estudo, não um desenho recomendado para uso real.
 
 ### Por que livro-razão (ledger) e centavos (`long`)
@@ -289,7 +288,6 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
 - **Access token em voo não é revogado (15 min)**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
-- **Colisão conservadora no refresh**: refresh concorrente com o mesmo valor revoga a família inteira, e o cliente volta ao login (detalhes na seção do refresh).
 - **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
 - **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
 - **`refresh_token` cresce sem purga**: não há job de limpeza, e cada login cria uma família nova.
