@@ -226,6 +226,8 @@ class OtpPurchaseIntegrationTest {
         credit(wallet, 20_000);
         UUID expiring = pendingId(purchase(ESTABLISHMENT, "otp-expire-target", wallet, 20_000)
                 .andExpect(status().isAccepted()).andReturn());
+        UUID sibling = pendingId(purchase(ESTABLISHMENT, "otp-expire-sibling", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
         String expiringCode = confirmationCode(expiring);
         clock.advance(Duration.ofMinutes(6));
         purchase(ESTABLISHMENT, "otp-expire-target", wallet, 20_000).andExpect(status().isConflict());
@@ -233,6 +235,13 @@ class OtpPurchaseIntegrationTest {
                 .isEqualTo("PENDENTE");
         confirm(ESTABLISHMENT, expiring, expiringCode).andExpect(status().isConflict());
         assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, expiring))
+                .isEqualTo("EXPIRADA");
+        assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, sibling))
+                .isEqualTo("PENDENTE");
+        http.perform(get("/carteiras/me/confirmacoes")
+                        .header("Authorization", bearer(token(UserProfile.COLABORADOR, collaborator))))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, sibling))
                 .isEqualTo("EXPIRADA");
         assertThat(debitCount(wallet)).isEqualTo(2);
         purchase(ESTABLISHMENT, "otp-expire-target", wallet, 20_000).andExpect(status().isConflict());
@@ -300,7 +309,6 @@ class OtpPurchaseIntegrationTest {
         assertThat(pendingCount(wallet)).isEqualTo(2);
         assertThat(debitCount(wallet)).isZero();
         assertThat(balance(wallet)).isEqualTo(1_000_000);
-
         UUID secondWallet = createWallet(collaborator);
         credit(secondWallet, 1_000_000);
         List<UUID> establishments = List.of(ESTABLISHMENT, createEstablishment(), createEstablishment());
@@ -315,6 +323,20 @@ class OtpPurchaseIntegrationTest {
         }
         assertThat(created).isEqualTo(5);
         assertThat(pendingCount(secondWallet)).isEqualTo(5);
+    }
+
+    @Test
+    void replayOfExistingPendingPrecedesQuotaCheckWhenBothSlotsAreFull() throws Exception {
+        credit(wallet, 100_000);
+        UUID firstPending = pendingId(purchase(ESTABLISHMENT, "otp-full-quota-first", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
+        purchase(ESTABLISHMENT, "otp-full-quota-second", wallet, 20_000).andExpect(status().isAccepted());
+        assertThat(pendingCount(wallet)).isEqualTo(2);
+
+        purchase(ESTABLISHMENT, "otp-full-quota-first", wallet, 20_000).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.compraPendenteId").value(firstPending.toString()));
+        assertThat(pendingCount(wallet)).isEqualTo(2);
+        assertThat(debitCount(wallet)).isZero();
     }
 
     @Test
@@ -507,6 +529,40 @@ class OtpPurchaseIntegrationTest {
     }
 
     @Test
+    void confirmationWaitsForWalletLockAndOnlySucceedsAfterItIsReleased() throws Exception {
+        credit(wallet, 50_000);
+        UUID pendingId = pendingId(purchase(ESTABLISHMENT, "otp-wallet-row-lock", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
+        String code = confirmationCode(pendingId);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                jdbc.query("SELECT id FROM carteira WHERE id = ? FOR UPDATE", result -> {
+                    result.next();
+                    locked.countDown();
+                    await(release);
+                    return null;
+                }, wallet);
+                return null;
+            }));
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            confirm(ESTABLISHMENT, pendingId, code).andExpect(status().isServiceUnavailable());
+            assertThat(debitCount(wallet)).isZero();
+            assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, pendingId))
+                    .isEqualTo("PENDENTE");
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+            confirm(ESTABLISHMENT, pendingId, code).andExpect(status().isCreated());
+            assertThat(debitCount(wallet)).isEqualTo(1);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void confirmationGetTableLockTimeoutReturns503() throws Exception {
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -522,6 +578,39 @@ class OtpPurchaseIntegrationTest {
             http.perform(get("/carteiras/me/confirmacoes")
                             .header("Authorization", bearer(token(UserProfile.COLABORADOR, collaborator))))
                     .andExpect(status().isServiceUnavailable());
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void confirmationGetSkipsAExpiredRowLockedByAnotherTransaction() throws Exception {
+        credit(wallet, 50_000);
+        UUID pendingId = pendingId(purchase(ESTABLISHMENT, "otp-get-skip-locked", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
+        clock.advance(Duration.ofMinutes(6));
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+                jdbc.query("SELECT id FROM compra_pendente WHERE id = ? FOR UPDATE", result -> {
+                    result.next();
+                    locked.countDown();
+                    await(release);
+                    return null;
+                }, pendingId);
+                return null;
+            }));
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            http.perform(get("/carteiras/me/confirmacoes")
+                            .header("Authorization", bearer(token(UserProfile.COLABORADOR, collaborator))))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+            assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, pendingId))
+                    .isEqualTo("PENDENTE");
             release.countDown();
             holder.get(5, TimeUnit.SECONDS);
         } finally {
