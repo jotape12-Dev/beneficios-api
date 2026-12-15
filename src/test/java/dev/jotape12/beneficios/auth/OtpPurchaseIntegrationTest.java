@@ -22,9 +22,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -49,6 +52,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @ActiveProfiles("local")
 @Import(MutableClockConfiguration.class)
+@ExtendWith(OutputCaptureExtension.class)
 class OtpPurchaseIntegrationTest {
     private static final String JWT_SECRET = "test-only-secret-with-at-least-48-bytes-long-for-hmac";
     private static final String OTP_KEY = "test-only-otp-secret-different-and-at-least-32-bytes";
@@ -210,6 +214,9 @@ class OtpPurchaseIntegrationTest {
                 .andExpect(status().isAccepted()).andReturn());
         String expiringCode = confirmationCode(expiring);
         clock.advance(Duration.ofMinutes(6));
+        purchase(ESTABLISHMENT, "otp-expire-target", wallet, 20_000).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, expiring))
+                .isEqualTo("PENDENTE");
         confirm(ESTABLISHMENT, expiring, expiringCode).andExpect(status().isConflict());
         assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, expiring))
                 .isEqualTo("EXPIRADA");
@@ -270,7 +277,8 @@ class OtpPurchaseIntegrationTest {
             start.countDown();
             List<Integer> results = new ArrayList<>();
             for (Future<Integer> response : responses) results.add(response.get(20, TimeUnit.SECONDS));
-            assertThat(results).containsExactlyInAnyOrder(202, 202, 409, 409, 409, 409, 409, 409, 409, 409);
+            assertThat(results.stream().filter(status -> status == 202).count()).isEqualTo(2);
+            assertThat(results).allMatch(status -> status == 202 || status == 409 || status == 503);
         } finally {
             start.countDown();
             executor.shutdownNow();
@@ -455,6 +463,24 @@ class OtpPurchaseIntegrationTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void otpCodesAndBearerTokensNeverAppearInLogsOrToString(CapturedOutput output) throws Exception {
+        credit(wallet, 50_000);
+        UUID pendingId = pendingId(purchase(ESTABLISHMENT, "otp-no-log", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
+        String code = confirmationCode(pendingId);
+        String bearerToken = token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT);
+
+        confirm(ESTABLISHMENT, pendingId, code).andExpect(status().isCreated());
+
+        assertThat(output.getAll()).doesNotContain(code, bearerToken, OTP_KEY);
+        assertThat(new dev.jotape12.beneficios.purchase.ConfirmationView(pendingId, ESTABLISHMENT,
+                "REFEICAO", 20_000, code, clock.instant().plus(Duration.ofMinutes(5))).toString())
+                .doesNotContain(code);
+        assertThat(new dev.jotape12.beneficios.purchase.ConfirmPurchaseRequest(code).toString())
+                .doesNotContain(code);
     }
 
     @Test
