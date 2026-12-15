@@ -41,12 +41,28 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 
 | Método | Rota | Perfil | Regra principal |
 |---|---|---|---|
-| `POST` | `/auth/login` | Público | Emite JWT HS256 (1h) com `sub`, `perfil` e `uid` |
+| `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
+| `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`401`) |
+| `POST` | `/auth/logout` | Público | Revoga a família do refresh informado; sempre `204`, inclusive para token desconhecido |
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Cabeçalho `Idempotency-Key` obrigatório; valida categoria e saldo (`201`/`409`/`422`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
+
+### Refresh token rotativo (`/auth/refresh`, `/auth/logout`)
+
+- O refresh token é opaco (256 bits aleatórios, `SecureRandom`) e só o **SHA-256** dele é guardado (`refresh_token.token_hash`); o valor devolvido ao cliente nunca é gravado nem logado.
+- A cada uso o token é **rotacionado**: o antigo é revogado e um novo é emitido na mesma família (`familia_id`). A rotação é um `UPDATE ... WHERE revogado_em IS NULL AND expira_em > agora RETURNING ...` atômico.
+- **Reuso detectado**: apresentar um token já revogado revoga a família inteira (inclusive o par novo) e responde `401`. A revogação é confirmada no banco mesmo com a resposta de erro (o resultado é devolvido como valor e só depois traduzido em `401`, fora da transação).
+- Token expirado, inexistente, revogado ou reutilizado devolvem a **mesma** resposta (`401`, `Refresh token inválido ou expirado`), sem revelar se o token existe.
+- **Colisão conservadora (consequência aceita):** se duas requisições concorrentes usam o mesmo refresh, uma vence e a outra é tratada como reuso, revogando a família, inclusive o par novo da vencedora. O cliente deve serializar as renovações.
+- `/auth/logout` revoga a família do refresh informado e responde `204` sempre (idempotente). Corpo ausente ou em branco segue a validação do projeto (`400` em `ProblemDetail`).
+- **O access token em voo continua válido até expirar** (15 min); não há revogação de access token. O app iOS atual **não renova**: volta ao login a cada 15 min até a Fase 3 do app.
+- **TTL absoluto da família**: `app.jwt.refresh-absolute-ttl` (padrão 30 dias, deve ser ≥ `refresh-ttl`; validado no boot). A rotação nunca estende a validade além dele (`expira_em = min(agora + refresh-ttl, teto da família)`).
+- A rotação relê o usuário no banco: usuário desabilitado/inexistente → `401` genérico e a família é revogada; `perfil` e `uid` do novo access vêm do banco, não do token antigo.
+- `/auth/login`, `/auth/refresh` e `/auth/logout` ignoram um cabeçalho `Authorization: Bearer` expirado ou inválido.
+- Não há job de limpeza: `refresh_token` cresce sem purga e cada login cria uma família nova.
 
 ## Como rodar em 3 comandos (Docker Compose)
 
@@ -115,6 +131,26 @@ TOKEN_ESTAB=$(curl -sS -X POST http://localhost:8080/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"estabelecimento.demo@example.invalid","password":"password"}' \
   | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["accessToken"])')
+```
+
+### 1b. Renovar e encerrar (`POST /auth/refresh`, `POST /auth/logout`)
+
+```bash
+LOGIN=$(curl -sS -X POST http://localhost:8080/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"colaborador.demo@example.invalid","password":"password"}')
+REFRESH=$(echo "$LOGIN" | python3 -c 'import sys,json;print(json.load(sys.stdin)["refreshToken"])')
+
+# Rotação: devolve um par novo (accessToken + refreshToken); o refresh antigo deixa de valer.
+curl -sS -X POST http://localhost:8080/auth/refresh -H 'Content-Type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH\"}"
+
+# Reapresentar o refresh antigo = reuso: 401 e a família inteira é revogada.
+curl -i -sS -X POST http://localhost:8080/auth/refresh -H 'Content-Type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH\"}"
+
+# Logout: sempre 204 (idempotente).
+curl -i -sS -X POST http://localhost:8080/auth/logout -H 'Content-Type: application/json' \
+  -d "{\"refreshToken\":\"$REFRESH\"}"
 ```
 
 ### 2. Crédito (`POST /carteiras/{id}/creditos`)
