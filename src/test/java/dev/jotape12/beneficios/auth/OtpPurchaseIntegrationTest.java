@@ -1,6 +1,7 @@
 package dev.jotape12.beneficios.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -30,6 +31,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -163,6 +165,18 @@ class OtpPurchaseIntegrationTest {
                 .andExpect(status().isCreated());
         assertThat(balance(wallet)).isEqualTo(30_001);
         assertThat(belowLimit.getResponse().getContentAsString()).contains("lancamentoId");
+    }
+
+    @Test
+    void pendingCannotBeMarkedConfirmedWithoutItsLedgerEntry() throws Exception {
+        credit(wallet, 50_000);
+        UUID pendingId = pendingId(purchase(ESTABLISHMENT, "otp-ledger-check", wallet, 20_000)
+                .andExpect(status().isAccepted()).andReturn());
+
+        assertThatThrownBy(() -> jdbc.update("UPDATE compra_pendente SET estado = 'CONFIRMADA' WHERE id = ?", pendingId))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(jdbc.queryForObject("SELECT estado FROM compra_pendente WHERE id = ?", String.class, pendingId))
+                .isEqualTo("PENDENTE");
     }
 
     @Test

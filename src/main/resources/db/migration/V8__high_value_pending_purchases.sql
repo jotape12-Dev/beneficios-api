@@ -12,7 +12,9 @@ CREATE TABLE compra_pendente (
     estado VARCHAR(20) NOT NULL CHECK (estado IN ('PENDENTE', 'CONFIRMADA', 'EXPIRADA', 'ESGOTADA')),
     lancamento_id BIGINT UNIQUE REFERENCES lancamento(id),
     confirmado_em TIMESTAMPTZ,
-    CONSTRAINT uq_compra_pendente_estabelecimento_chave UNIQUE (estabelecimento_id, chave_idempotencia)
+    CONSTRAINT uq_compra_pendente_estabelecimento_chave UNIQUE (estabelecimento_id, chave_idempotencia),
+    CONSTRAINT ck_compra_pendente_lancamento_confirmacao
+        CHECK ((estado = 'CONFIRMADA') = (lancamento_id IS NOT NULL))
 );
 
 CREATE INDEX idx_compra_pendente_carteira_estado_expira
