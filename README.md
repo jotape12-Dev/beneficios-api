@@ -39,17 +39,19 @@ curl -sS -X POST https://beneficios-api-production.up.railway.app/auth/login \
 
 ## Endpoints
 
+A tabela resume as principais respostas de cada rota.
+
 | Método | Rota | Perfil | Regra principal |
 |---|---|---|---|
 | `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
-| `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`401`) |
+| `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Exige `Idempotency-Key`. Compra concluída (`201`), pendente de OTP (`202`), conflito (`409`) ou rejeição (`422`) |
-| `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`401`/`409`/`422`/`423`) |
-| `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`) |
+| `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`400`/`401`/`403`/`404`/`409`/`422`/`423`/`503`) |
+| `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`/`403`/`503`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
 
 ### Refresh token rotativo (`/auth/refresh`, `/auth/logout`)
@@ -291,7 +293,7 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 - `JWT_SECRET` é obrigatório no boot (fail-fast, sem default, não branco, mínimo 32 bytes UTF-8); `NimbusJwtDecoder` fixa `MacAlgorithm.HS256`, exige `exp`, `iat`, `iss = beneficios-api`, `perfil` válido e `uid` UUID, com `clockSkew = 0`.
 - `JwtAuthenticationConverter` mapeia `perfil` → `ROLE_<perfil>`; a identidade do colaborador/estabelecimento vem sempre do claim `uid`, nunca do corpo.
-- Todos os erros HTTP (`400`, `401`, `403`, `404`, `405`, `409`, `415`, `422`, `423`, `503`) retornam `application/problem+json;charset=UTF-8` com `detail` sanitizado (`ApiExceptionHandler` + `AuthenticationEntryPoint`/`AccessDeniedHandler`).
+- Os erros HTTP tratados pela API (`400`, `401`, `403`, `404`, `405`, `409`, `415`, `422`, `423`, `503`) retornam `application/problem+json;charset=UTF-8` com `detail` sanitizado (`ApiExceptionHandler` + `AuthenticationEntryPoint`/`AccessDeniedHandler`).
 
 ### Spring Boot `4.0.10` e overrides de dependências
 
