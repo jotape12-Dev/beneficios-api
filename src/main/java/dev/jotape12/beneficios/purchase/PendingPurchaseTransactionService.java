@@ -1,5 +1,9 @@
 package dev.jotape12.beneficios.purchase;
 
+import dev.jotape12.beneficios.attempt.AttemptEventType;
+import dev.jotape12.beneficios.attempt.AttemptReason;
+import dev.jotape12.beneficios.attempt.AttemptRecorder;
+import dev.jotape12.beneficios.attempt.AttemptStatus;
 import dev.jotape12.beneficios.wallet.BalanceAmounts;
 import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
@@ -30,9 +34,10 @@ public class PendingPurchaseTransactionService {
     private final Clock clock;
     private final String lockTimeout;
     private final int maxAttempts;
+    private final AttemptRecorder attempts;
 
     public PendingPurchaseTransactionService(JdbcTemplate jdbc, JsonMapper jsonMapper, OtpCodeGenerator otp,
-            Clock clock, @Value("${app.wallet.lock-timeout:5s}") String lockTimeout,
+            Clock clock, AttemptRecorder attempts, @Value("${app.wallet.lock-timeout:5s}") String lockTimeout,
             @Value("${app.compra.otp-max-tentativas:3}") int maxAttempts) {
         this.jdbc = jdbc;
         this.jsonMapper = jsonMapper;
@@ -40,6 +45,7 @@ public class PendingPurchaseTransactionService {
         this.clock = clock;
         this.lockTimeout = lockTimeout;
         this.maxAttempts = maxAttempts;
+        this.attempts = attempts;
         if (maxAttempts < 1 || maxAttempts > 3) {
             throw new IllegalStateException("app.compra.otp-max-tentativas deve estar entre 1 e 3");
         }
@@ -81,7 +87,8 @@ public class PendingPurchaseTransactionService {
         if ("ESGOTADA".equals(pending.state())) return new ConfirmationResult.Exhausted();
         if (!"PENDENTE".equals(pending.state())) return new ConfirmationResult.Expired();
         if (!pending.expiresAt().isAfter(now)) {
-            jdbc.update("UPDATE compra_pendente SET estado = 'EXPIRADA' WHERE id = ? AND estado = 'PENDENTE'", pendingId);
+            int expired = jdbc.update("UPDATE compra_pendente SET estado = 'EXPIRADA' WHERE id = ? AND estado = 'PENDENTE'", pendingId);
+            if (expired == 1) recordExpired(pendingId, now);
             return new ConfirmationResult.Expired();
         }
 
@@ -92,6 +99,20 @@ public class PendingPurchaseTransactionService {
             String nextState = attempts >= maxAttempts ? "ESGOTADA" : "PENDENTE";
             jdbc.update("UPDATE compra_pendente SET tentativas = ?, estado = ? WHERE id = ?",
                     attempts, nextState, pendingId);
+            boolean exhausted = "ESGOTADA".equals(nextState);
+            // Evidência só de auditoria: nunca contém o código; falha não desfaz a contagem de tentativas.
+            this.attempts.attemptForPending(pendingId).ifPresent(attemptId -> this.attempts.bestEffort(
+                    "confirmation-wrong-code", () -> {
+                        this.attempts.appendEvent(attemptId, AttemptEventType.CONFIRMATION_FAILED,
+                                AttemptStatus.PENDING_CONFIRMATION, AttemptReason.CONFIRMATION_CODE_INVALID, null,
+                                null, null, null, null, now);
+                        if (exhausted) {
+                            this.attempts.appendEvent(attemptId, AttemptEventType.EXHAUSTED, AttemptStatus.EXHAUSTED,
+                                    AttemptReason.CONFIRMATION_ATTEMPTS_EXHAUSTED, null, AttemptStatus.EXHAUSTED,
+                                    AttemptReason.CONFIRMATION_ATTEMPTS_EXHAUSTED, null, null, now);
+                        }
+                        return attemptId;
+                    }));
             return new ConfirmationResult.WrongCode();
         }
 
@@ -107,7 +128,17 @@ public class PendingPurchaseTransactionService {
         BigDecimal balanceTotal = jdbc.queryForObject("SELECT COALESCE(SUM(CASE WHEN tipo IN ('CREDITO','ESTORNO') "
                         + "THEN valor_centavos WHEN tipo='DEBITO' THEN -valor_centavos ELSE 0 END),0) "
                         + "FROM lancamento WHERE carteira_id = ?", BigDecimal.class, pending.walletId());
-        if (pending.amount() > BalanceAmounts.exactLong(balanceTotal)) return new ConfirmationResult.Insufficient();
+        long available = BalanceAmounts.exactLong(balanceTotal);
+        if (pending.amount() > available) {
+            // Decisão (a): evento DECLINED/INSUFFICIENT_FUNDS; a tentativa CONTINUA PENDING_CONFIRMATION.
+            attempts.attemptForPending(pendingId).ifPresent(attemptId -> attempts.bestEffort("confirmation-declined",
+                    () -> {
+                        attempts.appendEvent(attemptId, AttemptEventType.CONFIRMATION_DECLINED, AttemptStatus.DECLINED,
+                                AttemptReason.INSUFFICIENT_FUNDS, available, null, null, null, null, now);
+                        return attemptId;
+                    }));
+            return new ConfirmationResult.Insufficient();
+        }
 
         PurchaseReceipt receipt = jdbc.queryForObject("INSERT INTO lancamento "
                         + "(carteira_id, estabelecimento_id, tipo, valor_centavos) "
@@ -122,6 +153,10 @@ public class PendingPurchaseTransactionService {
                 receipt.lancamentoId());
         jdbc.update("UPDATE compra_pendente SET estado = 'CONFIRMADA', lancamento_id = ?, confirmado_em = ? WHERE id = ?",
                 receipt.lancamentoId(), timestamp(now), pendingId);
+        // Estrito: a aprovação e sua evidência são confirmadas juntas ou nenhuma delas.
+        attempts.attemptForPending(pendingId).ifPresent(attemptId -> attempts.appendEvent(attemptId,
+                AttemptEventType.CONFIRMED, AttemptStatus.APPROVED, null, null, AttemptStatus.APPROVED, null,
+                receipt.lancamentoId(), null, now));
         return new ConfirmationResult.Confirmed(body);
     }
 
@@ -144,8 +179,9 @@ public class PendingPurchaseTransactionService {
                         + "ORDER BY p.id FOR UPDATE OF p SKIP LOCKED",
                 (result, row) -> result.getObject("id", UUID.class), collaboratorId, timestamp(now));
         for (UUID expiredId : expiredIds) {
-            jdbc.update("UPDATE compra_pendente SET estado = 'EXPIRADA' "
+            int expired = jdbc.update("UPDATE compra_pendente SET estado = 'EXPIRADA' "
                     + "WHERE id = ? AND estado = 'PENDENTE' AND expira_em <= ?", expiredId, timestamp(now));
+            if (expired == 1) recordExpired(expiredId, now);
         }
         return jdbc.query("SELECT p.id, p.estabelecimento_id, e.categoria, p.carteira_id, p.valor_centavos, "
                         + "p.criado_em, p.expira_em FROM compra_pendente p "
@@ -162,6 +198,15 @@ public class PendingPurchaseTransactionService {
                             otp.derive(pendingId, walletId, createdAt),
                             result.getObject("expira_em", OffsetDateTime.class).toInstant());
                 }, collaboratorId, timestamp(now));
+    }
+
+    private void recordExpired(UUID pendingId, Instant now) {
+        attempts.attemptForPending(pendingId).ifPresent(attemptId -> attempts.bestEffort("pending-expired", () -> {
+            attempts.appendEvent(attemptId, AttemptEventType.EXPIRED, AttemptStatus.EXPIRED,
+                    AttemptReason.CONFIRMATION_EXPIRED, null, AttemptStatus.EXPIRED, AttemptReason.CONFIRMATION_EXPIRED,
+                    null, null, now);
+            return attemptId;
+        }));
     }
 
     private void acquireAdvisory(UUID establishmentId, String key) {

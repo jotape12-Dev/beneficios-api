@@ -1,8 +1,12 @@
 package dev.jotape12.beneficios.purchase;
 
+import dev.jotape12.beneficios.attempt.AttemptEventType;
+import dev.jotape12.beneficios.attempt.AttemptRecorder;
+import dev.jotape12.beneficios.attempt.AttemptStatus;
 import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
 import dev.jotape12.beneficios.wallet.WalletNotFoundException;
+import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -18,11 +22,15 @@ public class ReversalTransactionService {
     private final JdbcTemplate jdbc;
     private final JsonMapper jsonMapper;
     private final String lockTimeout;
+    private final AttemptRecorder attempts;
+    private final Clock clock;
 
-    public ReversalTransactionService(JdbcTemplate jdbc, JsonMapper jsonMapper,
+    public ReversalTransactionService(JdbcTemplate jdbc, JsonMapper jsonMapper, AttemptRecorder attempts, Clock clock,
             @Value("${app.wallet.lock-timeout:5s}") String lockTimeout) {
         this.jdbc = jdbc;
         this.jsonMapper = jsonMapper;
+        this.attempts = attempts;
+        this.clock = clock;
         this.lockTimeout = lockTimeout;
     }
 
@@ -60,6 +68,10 @@ public class ReversalTransactionService {
                 (result, row) -> new ReversalReceipt(result.getLong("id"), purchaseId, purchase.valorCentavos(),
                         result.getObject("criado_em", OffsetDateTime.class).toInstant()),
                 purchase.carteiraId(), purchase.estabelecimentoId(), purchase.valorCentavos(), purchaseId);
+        // Estrito, na mesma transação do ESTORNO. Débitos anteriores à V9 não têm tentativa: nada a reconstruir.
+        attempts.attemptForLedgerEntry(purchaseId).ifPresent(attemptId -> attempts.appendEvent(attemptId,
+                AttemptEventType.REVERSED, AttemptStatus.REVERSED, null, null, AttemptStatus.REVERSED, null, null,
+                receipt.estornoId(), clock.instant()));
         String body;
         try {
             body = jsonMapper.writeValueAsString(receipt);

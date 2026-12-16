@@ -1,0 +1,361 @@
+openapi: 3.0.3
+info:
+  title: beneficios-api • Tentativas de compra (proposta M1)
+  version: 0.1.0-proposal
+  description: |
+    PROPOSTA, ainda não implementada; aguarda aprovação do CTO. Leitura somente do próprio colaborador.
+    Base: beneficios-api f36ead7 + migração V9 aditiva (docs/discovery-java.md §6).
+    Regras: autorização derivada do JWT (claim `uid`, perfil COLABORADOR) em cada leitura; tentativa
+    ausente ou alheia devolve o MESMO 404; nunca devolve código OTP, Idempotency-Key, hash ou token.
+    Leitura sem efeito colateral: diferente de /carteiras/me/confirmacoes, não grava EXPIRADA;
+    EXPIRED é projetado pela regra do Java (expira_em <= agora, Clock injetado) e marcado em `asOf`.
+    Replay 201/202 não cria tentativa; cada avaliação 422 (ou 409 de cota) cria uma tentativa nova (D1).
+    Exemplos 100% sintéticos.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Somente ambiente local
+security:
+  - bearerAuth: []
+paths:
+  /carteiras/me/tentativas:
+    get:
+      operationId: listMyAttempts
+      summary: Lista tentativas de compra do titular autenticado
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: Início da janela (UTC, inclusivo). Padrão `to` menos 30 dias.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: false
+          description: Fim da janela (UTC, exclusivo). Padrão agora. A janela tem no máximo 30 dias; acima disso, 400.
+          schema: { type: string, format: date-time }
+        - name: cursor
+          in: query
+          required: false
+          description: Cursor opaco devolvido em `nextCursor` (keyset ocorrido_em DESC, id DESC). Não interpretar.
+          schema: { type: string, maxLength: 200 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Página de tentativas (projeção mínima)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttemptPage' }
+              examples:
+                tresTentativas:
+                  value:
+                    asOf: '2026-12-15T15:30:00Z'
+                    items:
+                      - attemptId: da4e19b8-e402-4a47-9888-87ae06ec3435
+                        status: DECLINED
+                        reasonCode: CATEGORY_MISMATCH
+                        occurredAt: '2026-12-15T15:02:11.204Z'
+                        amountCents: 8200
+                        currency: BRL
+                        walletCategory: ALIMENTACAO
+                        acceptedCategory: REFEICAO
+                        merchantId: 00000000-0000-4000-8000-0000000000a5
+                        version: 1
+                      - attemptId: 3b1f0c52-7a8e-4f0d-9c55-2f0e2d4b9a10
+                        status: PENDING_CONFIRMATION
+                        reasonCode: null
+                        occurredAt: '2026-12-15T14:40:00.000Z'
+                        amountCents: 25000
+                        currency: BRL
+                        walletCategory: REFEICAO
+                        acceptedCategory: REFEICAO
+                        merchantId: 00000000-0000-4000-8000-0000000000a3
+                        version: 2
+                      - attemptId: 7c9a2e41-1d3b-4e6f-8a20-5b7c9d1e3f42
+                        status: APPROVED
+                        reasonCode: null
+                        occurredAt: '2026-12-15T12:10:05.000Z'
+                        amountCents: 1500
+                        currency: BRL
+                        walletCategory: REFEICAO
+                        acceptedCategory: REFEICAO
+                        merchantId: 00000000-0000-4000-8000-0000000000a3
+                        version: 1
+                    nextCursor: null
+                vazio:
+                  value: { asOf: '2026-12-15T15:30:00Z', items: [], nextCursor: null }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /carteiras/me/tentativas/{attemptId}:
+    get:
+      operationId: getMyAttempt
+      summary: Detalhe de uma tentativa do titular autenticado
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Tentativa com eventos sequenciados
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttemptDetail' }
+              examples:
+                recusaSaldo:
+                  value:
+                    attemptId: 9e2d4c1a-5b6f-4a3e-8d7c-1f2e3a4b5c6d
+                    status: DECLINED
+                    reasonCode: INSUFFICIENT_FUNDS
+                    occurredAt: '2026-12-15T15:10:00.000Z'
+                    amountCents: 8200
+                    currency: BRL
+                    walletCategory: REFEICAO
+                    acceptedCategory: REFEICAO
+                    merchantId: 00000000-0000-4000-8000-0000000000a3
+                    version: 1
+                    asOf: '2026-12-15T15:30:00Z'
+                    statusSource: RECORDED
+                    ruleVersion: purchase-rules/1
+                    availableCentsAtDecision: 5000
+                    ledgerEntryId: null
+                    reversalLedgerEntryId: null
+                    pendingExpiresAt: null
+                    events:
+                      - eventId: 0f1e2d3c-4b5a-4968-8776-655443322110
+                        sequence: 1
+                        type: DECIDED
+                        status: DECLINED
+                        reasonCode: INSUFFICIENT_FUNDS
+                        occurredAt: '2026-12-15T15:10:00.000Z'
+                        recordedAt: '2026-12-15T15:10:00.012Z'
+                recusaCategoria:
+                  value:
+                    attemptId: da4e19b8-e402-4a47-9888-87ae06ec3435
+                    status: DECLINED
+                    reasonCode: CATEGORY_MISMATCH
+                    occurredAt: '2026-12-15T15:02:11.204Z'
+                    amountCents: 8200
+                    currency: BRL
+                    walletCategory: ALIMENTACAO
+                    acceptedCategory: REFEICAO
+                    merchantId: 00000000-0000-4000-8000-0000000000a5
+                    version: 1
+                    asOf: '2026-12-15T15:30:00Z'
+                    statusSource: RECORDED
+                    ruleVersion: purchase-rules/1
+                    availableCentsAtDecision: null
+                    ledgerEntryId: null
+                    reversalLedgerEntryId: null
+                    pendingExpiresAt: null
+                    events:
+                      - eventId: 1a2b3c4d-5e6f-4789-8abc-def012345678
+                        sequence: 1
+                        type: DECIDED
+                        status: DECLINED
+                        reasonCode: CATEGORY_MISMATCH
+                        occurredAt: '2026-12-15T15:02:11.204Z'
+                        recordedAt: '2026-12-15T15:02:11.219Z'
+                pendenteSemSaldoNaConfirmacao:
+                  summary: A confirmação falhou por saldo; a tentativa CONTINUA pendente (D3)
+                  value:
+                    attemptId: 3b1f0c52-7a8e-4f0d-9c55-2f0e2d4b9a10
+                    status: PENDING_CONFIRMATION
+                    reasonCode: null
+                    occurredAt: '2026-12-15T14:40:00.000Z'
+                    amountCents: 25000
+                    currency: BRL
+                    walletCategory: REFEICAO
+                    acceptedCategory: REFEICAO
+                    merchantId: 00000000-0000-4000-8000-0000000000a3
+                    version: 2
+                    asOf: '2026-12-15T14:42:00Z'
+                    statusSource: RECORDED
+                    ruleVersion: purchase-rules/1
+                    availableCentsAtDecision: null
+                    ledgerEntryId: null
+                    reversalLedgerEntryId: null
+                    pendingExpiresAt: '2026-12-15T14:45:00.000Z'
+                    events:
+                      - { eventId: 2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091, sequence: 1, type: PENDING_CREATED, status: PENDING_CONFIRMATION, reasonCode: null, occurredAt: '2026-12-15T14:40:00.000Z', recordedAt: '2026-12-15T14:40:00.010Z' }
+                      - { eventId: 3c4d5e6f-7081-4923-8b4c-5d6e7f809102, sequence: 2, type: CONFIRMATION_DECLINED, status: DECLINED, reasonCode: INSUFFICIENT_FUNDS, occurredAt: '2026-12-15T14:41:30.000Z', recordedAt: '2026-12-15T14:41:30.008Z' }
+                expiradaProjetada:
+                  summary: PENDENTE com expira_em no passado; EXPIRED projetado na leitura, sem escrita
+                  value:
+                    attemptId: 4d5e6f70-8192-4a34-9c5d-6e7f80910213
+                    status: EXPIRED
+                    reasonCode: CONFIRMATION_EXPIRED
+                    occurredAt: '2026-12-15T13:00:00.000Z'
+                    amountCents: 21000
+                    currency: BRL
+                    walletCategory: REFEICAO
+                    acceptedCategory: REFEICAO
+                    merchantId: 00000000-0000-4000-8000-0000000000a3
+                    version: 1
+                    asOf: '2026-12-15T15:30:00Z'
+                    statusSource: PROJECTED_EXPIRY
+                    ruleVersion: purchase-rules/1
+                    availableCentsAtDecision: null
+                    ledgerEntryId: null
+                    reversalLedgerEntryId: null
+                    pendingExpiresAt: '2026-12-15T13:05:00.000Z'
+                    events:
+                      - { eventId: 5e6f7081-92a3-4b45-8d6e-7f8091021324, sequence: 1, type: PENDING_CREATED, status: PENDING_CONFIRMATION, reasonCode: null, occurredAt: '2026-12-15T13:00:00.000Z', recordedAt: '2026-12-15T13:00:00.009Z' }
+                estornada:
+                  value:
+                    attemptId: 6f708192-a3b4-4c56-9e7f-809102132435
+                    status: REVERSED
+                    reasonCode: null
+                    occurredAt: '2026-12-15T10:00:00.000Z'
+                    amountCents: 22000
+                    currency: BRL
+                    walletCategory: REFEICAO
+                    acceptedCategory: REFEICAO
+                    merchantId: 00000000-0000-4000-8000-0000000000a3
+                    version: 3
+                    asOf: '2026-12-15T15:30:00Z'
+                    statusSource: RECORDED
+                    ruleVersion: purchase-rules/1
+                    availableCentsAtDecision: null
+                    ledgerEntryId: 41
+                    reversalLedgerEntryId: 57
+                    pendingExpiresAt: '2026-12-15T10:05:00.000Z'
+                    events:
+                      - { eventId: 708192a3-b4c5-4d67-8f80-910213243546, sequence: 1, type: PENDING_CREATED, status: PENDING_CONFIRMATION, reasonCode: null, occurredAt: '2026-12-15T10:00:00.000Z', recordedAt: '2026-12-15T10:00:00.011Z' }
+                      - { eventId: 8192a3b4-c5d6-4e78-9091-021324354657, sequence: 2, type: CONFIRMED, status: APPROVED, reasonCode: null, occurredAt: '2026-12-15T10:01:10.000Z', recordedAt: '2026-12-15T10:01:10.007Z' }
+                      - { eventId: 92a3b4c5-d6e7-4f89-a102-132435465768, sequence: 3, type: REVERSED, status: REVERSED, reasonCode: null, occurredAt: '2026-12-15T11:30:00.000Z', recordedAt: '2026-12-15T11:30:00.006Z' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tentativa inexistente OU de outro titular. Corpo idêntico nos dois casos.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: { type: about:blank, title: Not Found, status: 404, detail: Tentativa não encontrada, instance: /carteiras/me/tentativas/00000000-0000-4000-8000-000000000000 }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    BadRequest:
+      description: Parâmetros inválidos (janela acima de 30 dias, cursor ilegível, limit fora de 1..50)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example: { type: about:blank, title: Bad Request, status: 400, detail: Parâmetros de consulta inválidos, instance: /carteiras/me/tentativas }
+    Unauthorized:
+      description: Sessão ausente, inválida ou expirada. Não é recusa financeira; não repetir.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Perfil diferente de COLABORADOR (RH, ESTABELECIMENTO). Não é recusa financeira.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example: { type: about:blank, title: Forbidden, status: 403, detail: Acesso negado, instance: /carteiras/me/tentativas }
+    Unavailable:
+      description: Banco ou lock indisponível. Falha técnica; não é recusa nem ausência de tentativa.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    AttemptStatus:
+      type: string
+      description: |
+        Estado atual da tentativa. BLOCKED da SPEC não existe (D3). UNKNOWN não é emitido pelo Java:
+        ausência de tentativa = 404/lista vazia; o Python decide UNKNOWN/INSUFFICIENT_EVIDENCE.
+      enum: [APPROVED, DECLINED, PENDING_CONFIRMATION, EXPIRED, EXHAUSTED, REVERSED]
+    ReasonCode:
+      type: string
+      nullable: true
+      description: Motivo canônico. Nulo em APPROVED, REVERSED e PENDING_CONFIRMATION.
+      enum: [INSUFFICIENT_FUNDS, CATEGORY_MISMATCH, PENDING_LIMIT_REACHED, CONFIRMATION_EXPIRED, CONFIRMATION_ATTEMPTS_EXHAUSTED, null]
+    Category:
+      type: string
+      enum: [REFEICAO, ALIMENTACAO]
+    AttemptSummary:
+      type: object
+      description: Campos mínimos. Sem additionalProperties:false para permitir a composição em AttemptDetail; o servidor não emite outros campos.
+      required: [attemptId, status, reasonCode, occurredAt, amountCents, currency, walletCategory, acceptedCategory, merchantId, version]
+      properties:
+        attemptId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/AttemptStatus' }
+        reasonCode: { $ref: '#/components/schemas/ReasonCode' }
+        occurredAt: { type: string, format: date-time, description: Instante UTC da primeira decisão (Clock do Java) }
+        amountCents: { type: integer, format: int64, minimum: 1 }
+        currency: { type: string, enum: [BRL] }
+        walletCategory: { $ref: '#/components/schemas/Category' }
+        acceptedCategory: { $ref: '#/components/schemas/Category' }
+        merchantId: { type: string, format: uuid, description: 'id opaco do estabelecimento; sem nome de loja (lacuna D4)' }
+        version: { type: integer, minimum: 1, description: Número de eventos aplicados à projeção }
+    AttemptDetail:
+      allOf:
+        - $ref: '#/components/schemas/AttemptSummary'
+        - type: object
+          required: [asOf, statusSource, ruleVersion, availableCentsAtDecision, ledgerEntryId, reversalLedgerEntryId, pendingExpiresAt, events]
+          properties:
+            asOf: { type: string, format: date-time, description: Instante da leitura consistente }
+            statusSource:
+              type: string
+              enum: [RECORDED, PROJECTED_EXPIRY]
+              description: PROJECTED_EXPIRY quando EXPIRED veio da regra expira_em <= asOf sem gravação no banco
+            ruleVersion: { type: string, nullable: true, example: purchase-rules/1 }
+            availableCentsAtDecision:
+              type: integer
+              format: int64
+              nullable: true
+              description: Só quando reasonCode = INSUFFICIENT_FUNDS no evento DECIDED; capturado sob o lock da carteira
+            ledgerEntryId: { type: integer, format: int64, nullable: true, description: 'lancamento.id do débito, se houver' }
+            reversalLedgerEntryId: { type: integer, format: int64, nullable: true }
+            pendingExpiresAt: { type: string, format: date-time, nullable: true }
+            events:
+              type: array
+              items: { $ref: '#/components/schemas/AttemptEvent' }
+    AttemptEvent:
+      type: object
+      additionalProperties: false
+      required: [eventId, sequence, type, status, reasonCode, occurredAt, recordedAt]
+      properties:
+        eventId: { type: string, format: uuid }
+        sequence: { type: integer, minimum: 1 }
+        type:
+          type: string
+          enum: [DECIDED, PENDING_CREATED, CONFIRMATION_FAILED, CONFIRMATION_DECLINED, CONFIRMED, EXPIRED, EXHAUSTED, REVERSED]
+          description: |
+            CONFIRMATION_FAILED = código OTP incorreto (reasonCode CONFIRMATION_CODE_INVALID; nunca o código).
+            CONFIRMATION_DECLINED = confirmação recusada por saldo; o status do EVENTO é DECLINED,
+            mas a tentativa permanece PENDING_CONFIRMATION (ver AttemptSummary.status).
+        status:
+          type: string
+          description: Status resultante deste evento (pode diferir do status atual da tentativa)
+          enum: [APPROVED, DECLINED, PENDING_CONFIRMATION, EXPIRED, EXHAUSTED, REVERSED]
+        reasonCode:
+          type: string
+          nullable: true
+          enum: [INSUFFICIENT_FUNDS, CATEGORY_MISMATCH, PENDING_LIMIT_REACHED, CONFIRMATION_CODE_INVALID, CONFIRMATION_EXPIRED, CONFIRMATION_ATTEMPTS_EXHAUSTED, null]
+        occurredAt: { type: string, format: date-time }
+        recordedAt: { type: string, format: date-time }
+    AttemptPage:
+      type: object
+      additionalProperties: false
+      required: [asOf, items, nextCursor]
+      properties:
+        asOf: { type: string, format: date-time }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AttemptSummary' }
+        nextCursor: { type: string, nullable: true }
+    Problem:
+      type: object
+      description: RFC 9457 (ProblemDetail do Spring), mesmo formato do ApiExceptionHandler atual
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }

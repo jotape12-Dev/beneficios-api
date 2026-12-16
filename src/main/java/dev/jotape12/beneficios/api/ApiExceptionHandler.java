@@ -1,5 +1,8 @@
 package dev.jotape12.beneficios.api;
 
+import dev.jotape12.beneficios.attempt.AttemptEvidenceUnavailableException;
+import dev.jotape12.beneficios.attempt.AttemptNotFoundException;
+import dev.jotape12.beneficios.attempt.InvalidAttemptQueryException;
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
 import dev.jotape12.beneficios.auth.InvalidRefreshTokenException;
 import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
@@ -146,6 +149,21 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(WalletLockTimeoutException.class)
     ResponseEntity<ProblemDetail> handleWalletLockTimeout(WalletLockTimeoutException exception) {
         return problem(HttpStatus.SERVICE_UNAVAILABLE, "Operação temporariamente ocupada; tente novamente.");
+    }
+
+    @ExceptionHandler(AttemptNotFoundException.class)
+    ResponseEntity<ProblemDetail> handleAttemptNotFound(AttemptNotFoundException exception) {
+        return problem(HttpStatus.NOT_FOUND, "Tentativa não encontrada");
+    }
+
+    @ExceptionHandler(InvalidAttemptQueryException.class)
+    ResponseEntity<ProblemDetail> handleInvalidAttemptQuery(InvalidAttemptQueryException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Parâmetros de consulta inválidos");
+    }
+
+    @ExceptionHandler(AttemptEvidenceUnavailableException.class)
+    ResponseEntity<ProblemDetail> handleAttemptEvidenceUnavailable(AttemptEvidenceUnavailableException exception) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Evidência temporariamente indisponível; tente novamente.");
     }
 
     @Override
