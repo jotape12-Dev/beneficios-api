@@ -3,7 +3,7 @@
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 > **Resumo**
-> - **Testes**: 118 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
+> - **Testes**: 139 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
 > - **Concorrência**: com 500 centavos de saldo e 20 compras simultâneas de 100 centavos, o teste verifica 5 compras concluídas, 15 rejeitadas e saldo final zero.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
@@ -360,3 +360,7 @@ O workflow [.github/workflows/ci.yml](.github/workflows/ci.yml) executa três jo
 - `verify`: valida Docker (`docker info`), `docker compose config --quiet` e executa `./mvnw --batch-mode --no-transfer-progress verify` com Java 17.
 - `compose-smoke`: sobe PostgreSQL e API com `docker compose up -d --build --wait` (variáveis fictícias), valida `GET /v3/api-docs` (`200`) e `POST /auth/login` com o seed local e derruba com `docker compose down -v`.
 - `dependency-scan`: constrói a imagem Docker e executa Trivy em modo informativo (`image` / `vuln-type: library`, `exit-code: 0`) publicando a tabela de vulnerabilidades Java no Job Summary.
+
+## Licença
+
+[MIT](LICENSE). Projeto de estudo com dados fictícios, sem garantia.
