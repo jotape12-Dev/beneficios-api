@@ -23,11 +23,11 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 
 **Aviso honesto:**
 - É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
-- A instância pública pode estar numa versão anterior deste código (por exemplo, sem refresh token nem confirmação por OTP) até o dono do projeto decidir um novo deploy; este README não afirma qual versão está no ar.
+- A instância pública foi atualizada em 21/12/2026 para o commit `42f0ddb` (migrações Flyway até a V9, com refresh token, confirmação por OTP e evidência de tentativas). Commits posteriores a esse não estão no ar até um novo deploy manual.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
-- Este README não afirma versão implantada, número de instâncias nem desempenho dessa instância.
+- Este README não afirma número de instâncias nem desempenho dessa instância.
 
 Exemplo (login com o usuário fictício de RH):
 
