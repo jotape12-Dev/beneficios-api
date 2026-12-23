@@ -62,6 +62,9 @@ class BalanceLimitIntegrationTest {
         registry.add("JWT_SECRET", () -> "test-only-secret-with-at-least-48-bytes-long-for-hmac");
         registry.add("COMPRA_OTP_KEY", () -> "test-only-otp-secret-different-and-at-least-32-bytes");
         registry.add("spring.datasource.hikari.maximum-pool-size", () -> "30");
+        // Tetos comerciais fora do caminho: aqui só vale a proteção do tipo numérico.
+        registry.add("app.credito.limite-centavos", () -> Long.MAX_VALUE);
+        registry.add("app.credito.saldo-limite-centavos", () -> Long.MAX_VALUE);
     }
 
     @Autowired MockMvc http;

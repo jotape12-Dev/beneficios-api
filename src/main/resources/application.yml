@@ -29,6 +29,9 @@ app:
     access-ttl: ${JWT_ACCESS_TTL:PT15M}
     refresh-ttl: ${JWT_REFRESH_TTL:P7D}
     refresh-absolute-ttl: ${JWT_REFRESH_ABSOLUTE_TTL:P30D}
+  credito:
+    limite-centavos: ${CREDITO_LIMITE_CENTAVOS:1000000}
+    saldo-limite-centavos: ${CREDITO_SALDO_LIMITE_CENTAVOS:10000000}
   compra:
     otp-key: ${COMPRA_OTP_KEY}
     otp-limite-centavos: ${COMPRA_OTP_LIMITE_CENTAVOS:20000}
