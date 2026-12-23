@@ -21,6 +21,7 @@ import dev.jotape12.beneficios.purchase.ReversalConflictException;
 import dev.jotape12.beneficios.purchase.ReversalForbiddenException;
 import dev.jotape12.beneficios.purchase.ReversalInvalidTypeException;
 import dev.jotape12.beneficios.purchase.ReversalNotFoundException;
+import dev.jotape12.beneficios.wallet.BalanceLimitExceededException;
 import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
 import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
@@ -144,6 +145,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidCreditAmountException.class)
     ResponseEntity<ProblemDetail> handleInvalidCreditAmount(InvalidCreditAmountException exception) {
         return problem(HttpStatus.BAD_REQUEST, "valorCentavos deve ser maior que zero");
+    }
+
+    @ExceptionHandler(BalanceLimitExceededException.class)
+    ResponseEntity<ProblemDetail> handleBalanceLimitExceeded(BalanceLimitExceededException exception) {
+        return problem(HttpStatus.UNPROCESSABLE_ENTITY, "O saldo da carteira ultrapassaria o valor máximo suportado");
     }
 
     @ExceptionHandler(WalletLockTimeoutException.class)

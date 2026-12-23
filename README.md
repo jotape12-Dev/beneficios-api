@@ -47,13 +47,13 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `GET` | `/health` | Público | `200` com `{"status":"UP"}` se a API alcança o banco; `503` sem detalhes se não alcança em 2 s |
-| `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
+| `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`); `422` se o saldo passaria do máximo suportado |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Exige `Idempotency-Key`. Compra concluída (`201`), pendente de OTP (`202`), conflito (`409`) ou rejeição (`422`) |
 | `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`400`/`401`/`403`/`404`/`409`/`422`/`423`/`503`) |
 | `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`/`403`/`503`) |
-| `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
+| `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`); `422` se o saldo passaria do máximo suportado |
 | `GET` | `/estabelecimentos/me/vendas` | `ESTABELECIMENTO` | Vendas concluídas do próprio estabelecimento, inclusive estornadas (`criado_em DESC, id DESC`, `page` a partir de 0, `size` 1..100). Não traz carteira nem colaborador (`200`/`400`/`401`/`403`) |
 | `GET` | `/carteiras/me/tentativas` | `COLABORADOR` | Tentativas de compra do próprio titular (aprovadas, recusadas, pendentes, expiradas, esgotadas, estornadas); janela máx. 30 dias, `limit` 1..50, cursor opaco. Somente leitura (`200`/`400`/`401`/`403`/`503`) |
 | `GET` | `/carteiras/me/tentativas/{attemptId}` | `COLABORADOR` | Detalhe com eventos sequenciados; mesmo `404` para tentativa ausente ou alheia; nunca expõe OTP (`200`/`401`/`403`/`404`/`503`) |
@@ -308,6 +308,7 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 
 - Valores monetários são sempre inteiros em centavos (`BIGINT` no PostgreSQL, `long` em Java), nunca `double`/`float`, com validação `@Positive` na API e `CHECK (valor_centavos > 0)` no banco.
 - O saldo não existe como coluna mutável: é sempre a soma dos lançamentos (`CREDITO` + `ESTORNO` − `DEBITO`), convertida de `NUMERIC` (`SUM(BIGINT)`) para `long` exato via `BalanceAmounts.exactLong` (sem truncamento silencioso).
+- **Saldo máximo**: `9223372036854775807` centavos por carteira, o maior `long`. Com a carteira travada, crédito e estorno somam o saldo antes de lançar e recusam com `422`, sem lançamento, o que passaria desse valor.
 - O extrato ordena deterministicamente por `(criado_em DESC, id DESC)` com `size` máximo de `100` e inclui `lancamentoEstornadoId` nos estornos.
 - Triggers append-only em `lancamento` (`V2` `lancamento_append_only` para `UPDATE`/`DELETE` e `V3` `lancamento_no_truncate` para `TRUNCATE`) e em `compra_idempotencia` (`V4`) bloqueiam mutações diretas no banco (não impedem DDL administrativo de dono/superusuário).
 
@@ -317,7 +318,7 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 - **Lock transacional de idempotência**: a compra adquire `pg_advisory_xact_lock(hash64(estabelecimento_id, idempotency_key))` antes de consultar `compra_idempotencia`.
 - **Timeout configurável (`app.wallet.lock-timeout`)**: padrão **`5s`** (configurável por propriedade; `SET LOCAL lock_timeout`), convertendo `SQLState 55P03` em `503 Service Unavailable` (`ProblemDetail`).
 - **Ordem das travas**: uma compra nova segue `advisory → carteira` e a confirmação segue `advisory → compra_pendente → carteira`. Crédito e estorno travam a carteira. Essa ordem reduz o risco de deadlock nesses fluxos.
-- **Estorno e índice único parcial (`V6__unique_purchase_reversal.sql`)**: a ordem de validação no estorno é fixa (`404` compra inexistente → `422` tipo `!= DEBITO` → `403` dono diferente, incluindo `uid` sem vínculo de estabelecimento → `FOR UPDATE` na carteira → reconsulta `409` → `INSERT ESTORNO`). Como defesa em profundidade, `uq_lancamento_estornado_id` (`UNIQUE (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL`) garante unicidade no banco; `ReversalService` intercepta `PSQLException` com `SQLState 23505` e constraint exata `uq_lancamento_estornado_id` fora da transação abortada e converte em `409` (relançando outras constraints ou `23503`).
+- **Estorno e índice único parcial (`V6__unique_purchase_reversal.sql`)**: a ordem de validação no estorno é fixa (`404` compra inexistente → `422` tipo `!= DEBITO` → `403` dono diferente, incluindo `uid` sem vínculo de estabelecimento → `FOR UPDATE` na carteira → reconsulta `409` → saldo máximo `422` → `INSERT ESTORNO`). Como defesa em profundidade, `uq_lancamento_estornado_id` (`UNIQUE (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL`) garante unicidade no banco; `ReversalService` intercepta `PSQLException` com `SQLState 23505` e constraint exata `uq_lancamento_estornado_id` fora da transação abortada e converte em `409` (relançando outras constraints ou `23503`).
 
 ### Idempotência
 
@@ -340,6 +341,8 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
+- **Carteira que já passou do saldo máximo**: se a soma ultrapassou o limite antes desta verificação existir, a carteira não se recupera pela API. O saldo do colaborador (todas as suas carteiras) e novas compras nela respondem `500`; crédito e estorno respondem `422`; o extrato continua legível. Os lançamentos são append-only, então o reparo é manual.
+- **Carteira cheia bloqueia estorno**: um estorno legítimo é recusado com `422` enquanto não houver espaço no saldo; depois de um novo débito, ele pode ser repetido.
 - **Access token em voo não é revogado**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
 - **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
 - **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
