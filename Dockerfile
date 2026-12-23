@@ -19,5 +19,5 @@ COPY --from=build --chown=app:app /workspace/app.jar /app/app.jar
 USER app
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=10 \
-    CMD curl -fsS http://localhost:8080/v3/api-docs > /dev/null || exit 1
+    CMD curl -fsS http://localhost:8080/health > /dev/null || exit 1
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

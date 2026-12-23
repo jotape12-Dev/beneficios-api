@@ -3,7 +3,7 @@
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 > **Resumo**
-> - **Testes**: 139 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
+> - **Testes**: suíte automatizada (`./mvnw verify`) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
 > - **Concorrência**: com 500 centavos de saldo e 20 compras simultâneas de 100 centavos, o teste verifica 5 compras concluídas, 15 rejeitadas e saldo final zero.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
@@ -46,6 +46,7 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/auth/login` | Público | Emite JWT HS256 de acesso (15 min por padrão, `app.jwt.access-ttl`) com `sub`, `perfil` e `uid`, mais `refreshToken`/`refreshExpiresAt` (7 dias, `app.jwt.refresh-ttl`) |
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
+| `GET` | `/health` | Público | `200` com `{"status":"UP"}` se a API alcança o banco; `503` sem detalhes se não alcança em 2 s |
 | `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
@@ -352,7 +353,8 @@ Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do c
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
 - **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de tentativas vale por compra pendente).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
-- **Swagger UI / OpenAPI públicos e imagens sem digest**: `/v3/api-docs/**` e `/swagger-ui/**` são `permitAll()` em qualquer perfil (usados também no `HEALTHCHECK`), e as imagens base Docker usam tags móveis sem `@sha256`.
+- **Swagger UI / OpenAPI públicos e imagens sem digest**: `/v3/api-docs/**` e `/swagger-ui/**` são `permitAll()` em qualquer perfil, e as imagens base Docker usam tags móveis sem `@sha256`.
+- **`/health` é público e consulta o banco**: chamadas simultâneas dividem uma única consulta, então a rota ocupa no máximo uma conexão. Se o pool estiver esgotado por mais de 2 s, a resposta também é `503`. O healthcheck do Compose e do `Dockerfile` usa esta rota; `/v3/api-docs` continua público porque o Benefits Intelligence o usa como sinal de prontidão.
 - **Verificação restrita a ambiente local e CI**: escopo da API REST monolítica com PostgreSQL; o app iOS é mantido em outro repositório e não é coberto pelos testes deste.
 
 ## CI (GitHub Actions)
