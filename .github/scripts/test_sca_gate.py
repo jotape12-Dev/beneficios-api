@@ -22,7 +22,7 @@ def jar(*vulns, kind="jar"):
 
 
 class GateTest(unittest.TestCase):
-    def run_gate(self, content):
+    def run_gate(self, content, require_scan=False):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "r.json")
             if content is not None:
@@ -30,7 +30,7 @@ class GateTest(unittest.TestCase):
                     fh.write(content if isinstance(content, str) else json.dumps(content))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = sca_gate.main(path)
+                code = sca_gate.main(path, require_scan)
             return code, out.getvalue()
 
     def test_critical_with_fix_fails(self):
@@ -63,6 +63,16 @@ class GateTest(unittest.TestCase):
                 code, out = self.run_gate(content)
                 self.assertEqual(code, 0)
                 self.assertIn("::warning title=SCA::SCA não verificado", out)
+
+    def test_unverified_scan_fails_when_required(self):
+        for content in (None, "{cortado", {"Results": []}):
+            with self.subTest(content=content):
+                code, out = self.run_gate(content, require_scan=True)
+                self.assertEqual(code, 1)
+                self.assertIn("::error title=SCA::SCA não verificado", out)
+        for report, expected in ((jar(), 0), (jar(vuln("CRITICAL")), 0), (jar(vuln("CRITICAL", "1.1")), 1)):
+            with self.subTest(report=report):
+                self.assertEqual(self.run_gate(report, require_scan=True)[0], expected)
 
 
 if __name__ == "__main__":

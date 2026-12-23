@@ -1,6 +1,8 @@
-"""Publica o resumo do Trivy e reprova só com vulnerabilidade CRITICAL que tenha correção.
+"""Publica o resumo do Trivy e reprova com vulnerabilidade CRITICAL que tenha correção.
 
-Uso: python3 -I sca_gate.py trivy-results.json
+Sem verificação (scanner falhou ou não analisou pacotes), avisa; com --exigir-verificacao, reprova.
+
+Uso: python3 -I sca_gate.py trivy-results.json [--exigir-verificacao]
 """
 import json
 import os
@@ -17,7 +19,7 @@ def evaluate(path):
         with open(path, encoding="utf-8") as fh:
             results = json.load(fh).get("Results") or []
     except (OSError, ValueError, AttributeError):
-        warning = "SCA não verificado: o Trivy não gerou um resultado legível. O job não reprova por isso."
+        warning = "SCA não verificado: o Trivy não gerou um resultado legível."
         return lines + [warning], warning, []
 
     pkgs, found = set(), {}
@@ -47,14 +49,14 @@ def evaluate(path):
         lines += [f"| {s} | {cve} | `{pkg}` | `{ver}` | `{fix or '-'}` |" for s, cve, pkg, ver, fix in vulns]
     warning = None
     if not pkgs:
-        warning = "SCA não verificado: nenhum pacote Java foi analisado. O job não reprova por isso."
+        warning = "SCA não verificado: nenhum pacote Java foi analisado."
         lines.append(warning)
     elif not vulns:
         lines.append("Nenhuma vulnerabilidade reportada pelo Trivy nos pacotes Java analisados.")
     return lines, warning, blocking
 
 
-def main(path):
+def main(path, require_scan=False):
     lines, warning, blocking = evaluate(path)
     text = "\n".join(lines) + "\n"
     print(text)
@@ -62,11 +64,11 @@ def main(path):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(text)
     if warning:
-        print(f"::warning title=SCA::{warning}")
+        print(f"::{'error' if require_scan else 'warning'} title=SCA::{warning}")
     for _, cve, pkg, installed, fixed in blocking:
         print(f"::error title=SCA::{cve} CRITICAL em {pkg} {installed}; corrigida em {fixed}")
-    return 1 if blocking else 0
+    return 1 if blocking or (warning and require_scan) else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(sys.argv[1], "--exigir-verificacao" in sys.argv[2:]))
