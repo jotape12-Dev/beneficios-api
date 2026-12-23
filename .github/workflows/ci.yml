@@ -117,7 +117,7 @@ jobs:
       - name: Construir imagem Docker para scan SCA das dependências efetivas
         run: docker build -t beneficios-api:sca .
 
-      # Falha do scanner não reprova; o passo seguinte emite um aviso. Quem decide é o sca_gate.py.
+      # Quem decide é o sca_gate.py: falha do scanner reprova no push da main e só avisa em PR.
       - name: Executar scan SCA (Trivy image / Java libraries)
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -132,4 +132,4 @@ jobs:
           exit-code: '0'
 
       - name: Publicar resumo e reprovar com CRITICAL corrigível
-        run: python3 -I .github/scripts/sca_gate.py trivy-results.json
+        run: python3 -I .github/scripts/sca_gate.py trivy-results.json ${{ github.event_name == 'push' && '--exigir-verificacao' || '' }}
