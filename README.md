@@ -11,7 +11,7 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 
 ## O que é e o que NÃO é
 
-- **O que é**: projeto de estudo e portfólio técnico focado em modelagem financeira em livro-razão (valores inteiros em centavos), controle de concorrência com bloqueio pessimista, idempotência com snapshot imutável, estorno único, autenticação/autorização por perfil com JWT, erros padronizados em `ProblemDetail` (RFC 9457), testes com PostgreSQL real e pipeline de CI (testes, smoke de Docker Compose e scan SCA informativo).
+- **O que é**: projeto de estudo e portfólio técnico focado em modelagem financeira em livro-razão (valores inteiros em centavos), controle de concorrência com bloqueio pessimista, idempotência com snapshot imutável, estorno único, autenticação/autorização por perfil com JWT, erros padronizados em `ProblemDetail` (RFC 9457), testes com PostgreSQL real e pipeline de CI (testes, smoke de Docker Compose e scan SCA).
 - **O que NÃO é**: não é um sistema em uso real, não foi validado fora do ambiente local e do CI e não representa nenhuma empresa real. Todos os usuários, senhas, carteiras e segredos de exemplo são 100% fictícios. O escopo deste repositório é a API REST (sem Kafka, Redis ou microsserviços); o cliente mobile fica em outro repositório: [beneficios-ios](https://github.com/jotape12-Dev/beneficios-ios).
 
 ## Demonstração pública
@@ -343,7 +343,7 @@ Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do c
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa).
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
-- **Scan SCA (`dependency-scan`)**: informativo (`exit-code: 0`, não bloqueia build), usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
+- **Scan SCA (`dependency-scan`)**: reprova só com vulnerabilidade `CRITICAL` que tenha correção; as demais aparecem no resumo. Se o Trivy falhar ou não analisar nenhum pacote, o job passa com um aviso, sem verificação. A `main` não tem proteção de branch, então um job reprovado não impede o merge. O scan usa um único scanner (Trivy) e cobre apenas bibliotecas Java em `/app/app.jar` (`vuln-type: library`, `Type == jar`), sem auditar pacotes de SO da imagem base Ubuntu (`eclipse-temurin:17-jre`).
 - **Tentativas anteriores à V9 não existem**: compras e estornos antigos não ganham tentativa; o histórico não é reconstruído.
 - **Tentativa iniciada pelo estabelecimento**: quem informa a `carteiraId` é o estabelecimento; um estabelecimento que conheça o UUID de uma carteira pode gerar recusas no histórico do titular. Mitigação atual: só grava se a carteira existir; não há notificação nem teto por carteira.
 - **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
@@ -361,7 +361,7 @@ O workflow [.github/workflows/ci.yml](.github/workflows/ci.yml) executa três jo
 
 - `verify`: valida Docker (`docker info`), `docker compose config --quiet` e executa `./mvnw --batch-mode --no-transfer-progress verify` com Java 17.
 - `compose-smoke`: sobe PostgreSQL e API com `docker compose up -d --build --wait` (variáveis fictícias), valida `GET /v3/api-docs` (`200`) e `POST /auth/login` com o seed local e derruba com `docker compose down -v`.
-- `dependency-scan`: constrói a imagem Docker e executa Trivy em modo informativo (`image` / `vuln-type: library`, `exit-code: 0`) publicando a tabela de vulnerabilidades Java no Job Summary.
+- `dependency-scan`: constrói a imagem Docker e executa Trivy (`image` / `vuln-type: library`), publica a tabela de vulnerabilidades Java no Job Summary e reprova com `CRITICAL` corrigível. A regra fica em `.github/scripts/sca_gate.py` e tem testes com dados sintéticos.
 
 ## Licença
 

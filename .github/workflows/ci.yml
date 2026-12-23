@@ -111,10 +111,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Testar a regra de reprovação do SCA
+        run: python3 .github/scripts/test_sca_gate.py
+
       - name: Construir imagem Docker para scan SCA das dependências efetivas
         run: docker build -t beneficios-api:sca .
 
-      - name: Executar scan SCA informativo (Trivy image / Java libraries)
+      # Falha do scanner não reprova; o passo seguinte emite um aviso. Quem decide é o sca_gate.py.
+      - name: Executar scan SCA (Trivy image / Java libraries)
         continue-on-error: true
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -127,64 +131,5 @@ jobs:
           output: 'trivy-results.json'
           exit-code: '0'
 
-      - name: Publicar resumo SCA no Job Summary
-        run: |
-          python3 -I - <<'PY'
-          import json, os
-          from collections import Counter
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          lines = ["## Scan de Dependências Java (Trivy SCA — informativo)", ""]
-
-          if not os.path.exists("trivy-results.json"):
-              lines.append("Aviso: `trivy-results.json` não foi gerado (falha transitória no scanner; build não bloqueado).")
-          else:
-              report = json.load(open("trivy-results.json", encoding="utf-8"))
-              pkgs = set()
-              vulns = []
-              seen = set()
-              for res in report.get("Results") or []:
-                  if res.get("Type") != "jar":
-                      continue
-                  for p in res.get("Packages") or []:
-                      pkgs.add((p.get("Name", ""), p.get("Version", "")))
-                  for v in res.get("Vulnerabilities") or []:
-                      key = (v.get("VulnerabilityID"), v.get("PkgName"), v.get("InstalledVersion"))
-                      if key in seen:
-                          continue
-                      seen.add(key)
-                      vulns.append({
-                          "severity": v.get("Severity", "UNKNOWN"),
-                          "cve": v.get("VulnerabilityID", ""),
-                          "pkg": v.get("PkgName", ""),
-                          "installed": v.get("InstalledVersion", ""),
-                          "fixed": v.get("FixedVersion", "") or "-",
-                      })
-
-              order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
-              vulns.sort(key=lambda x: (order.get(x["severity"], 9), x["cve"], x["pkg"]))
-              counts = Counter(v["severity"] for v in vulns)
-
-              lines.append(f"Pacotes Java analisados (imagem `/app/app.jar`): **{len(pkgs)}**")
-              lines.append(
-                  f"Total de achados únicos: **{len(vulns)}** "
-                  f"(CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}, "
-                  f"MEDIUM: {counts['MEDIUM']}, LOW: {counts['LOW']}, UNKNOWN: {counts['UNKNOWN']})"
-              )
-              lines.append("")
-              if len(pkgs) == 0:
-                  lines.append("Aviso: nenhum pacote Java analisado pelo Trivy (verificar configuração do alvo).")
-              elif vulns:
-                  lines.append("| Severidade | CVE | Pacote | Versão efetiva | Correção |")
-                  lines.append("|---|---|---|---|---|")
-                  for v in vulns:
-                      lines.append(f"| {v['severity']} | {v['cve']} | `{v['pkg']}` | `{v['installed']}` | `{v['fixed']}` |")
-              else:
-                  lines.append("Nenhuma vulnerabilidade reportada pelo Trivy nos pacotes Java analisados.")
-
-          text = "\n".join(lines) + "\n"
-          print(text)
-          if summary_path:
-              with open(summary_path, "a", encoding="utf-8") as fh:
-                  fh.write(text)
-          PY
+      - name: Publicar resumo e reprovar com CRITICAL corrigível
+        run: python3 -I .github/scripts/sca_gate.py trivy-results.json
