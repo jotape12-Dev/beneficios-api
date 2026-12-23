@@ -359,7 +359,7 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 - **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
 - **Sem nome de loja**: tentativas expõem só `merchantId` (UUID) e a categoria aceita.
 - **`attempt_evidence_unavailable` sem exportador**: contador em memória + log `WARN` (o projeto não tem actuator/micrometer).
-- **Histórico de vendas por página numerada**: se entrar uma venda nova entre duas páginas, a última linha da anterior pode se repetir na seguinte; o cliente deve descartar `lancamentoId` repetido. A listagem omite a `carteiraId` de propósito: o estorno não precisa dela, e quem a conhece pode gerar recusas no histórico do titular.
+- **Histórico de vendas por página numerada**: vendas novas entre duas leituras deslocam as páginas, e as últimas linhas de uma podem se repetir na seguinte; o cliente deve descartar `lancamentoId` repetido e recarregar da página 0 para ver vendas novas. A listagem omite a `carteiraId` de propósito: o estorno não precisa dela, e quem a conhece pode gerar recusas no histórico do titular.
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
 - **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de tentativas vale por compra pendente).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
