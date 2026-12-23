@@ -3,7 +3,7 @@
 API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `ALIMENTACAO`), escrita em Java 17 e Spring Boot 4.0.10 com PostgreSQL, Flyway, Spring Security (JWT) e Testcontainers.
 
 > **Resumo**
-> - **Testes**: 139 testes automatizados (`./mvnw verify`, 0 falhas) com PostgreSQL real (Testcontainers), sem H2.
+> - **Testes**: suíte automatizada (`./mvnw verify`) com PostgreSQL real (Testcontainers), sem H2.
 > - **CI**: GitHub Actions com três jobs (`verify`, `compose-smoke`, `dependency-scan`).
 > - **Concorrência**: com 500 centavos de saldo e 20 compras simultâneas de 100 centavos, o teste verifica 5 compras concluídas, 15 rejeitadas e saldo final zero.
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
@@ -53,6 +53,7 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/compras/{id}/confirmar` | `ESTABELECIMENTO` | Confirma compra pendente com `{"codigo":"000000"}`; OTP de 6 dígitos, uma utilização (`201`/`400`/`401`/`403`/`404`/`409`/`422`/`423`/`503`) |
 | `GET` | `/carteiras/me/confirmacoes` | `COLABORADOR` | Lista até 20 pendentes não expiradas das próprias carteiras, com OTP derivado (`200`/`403`/`503`) |
 | `POST` | `/compras/{id}/estorno` | `ESTABELECIMENTO` | Estorno total único pelo estabelecimento dono da compra (`201`/`409`) |
+| `GET` | `/estabelecimentos/me/vendas` | `ESTABELECIMENTO` | Vendas concluídas do próprio estabelecimento, inclusive estornadas (`criado_em DESC, id DESC`, `page` a partir de 0, `size` 1..100). Não traz carteira nem colaborador (`200`/`400`/`401`/`403`) |
 | `GET` | `/carteiras/me/tentativas` | `COLABORADOR` | Tentativas de compra do próprio titular (aprovadas, recusadas, pendentes, expiradas, esgotadas, estornadas); janela máx. 30 dias, `limit` 1..50, cursor opaco. Somente leitura (`200`/`400`/`401`/`403`/`503`) |
 | `GET` | `/carteiras/me/tentativas/{attemptId}` | `COLABORADOR` | Detalhe com eventos sequenciados; mesmo `404` para tentativa ausente ou alheia; nunca expõe OTP (`200`/`401`/`403`/`404`/`503`) |
 
@@ -274,6 +275,15 @@ curl -sS "http://localhost:8080/carteiras/me/tentativas/${ATTEMPT_ID}" \
 
 Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do contrato aprovado; `AttemptContractTest` valida respostas reais contra ele e compara com o `/v3/api-docs`). Estados: `APPROVED`, `DECLINED` (`INSUFFICIENT_FUNDS`, `CATEGORY_MISMATCH`, `PENDING_LIMIT_REACHED`), `PENDING_CONFIRMATION`, `EXPIRED`, `EXHAUSTED`, `REVERSED`. O `status` de um **evento** pode diferir do status atual da **tentativa** (ex.: confirmação sem saldo gera evento `CONFIRMATION_DECLINED`/`DECLINED`, e a tentativa segue `PENDING_CONFIRMATION`).
 
+### 11. Vendas do estabelecimento (`GET /estabelecimentos/me/vendas`)
+
+```bash
+curl -sS "http://localhost:8080/estabelecimentos/me/vendas?page=0&size=20" \
+  -H "Authorization: Bearer ${TOKEN_ESTAB}"
+```
+
+O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST /compras/{id}/estorno`. Quando `estornada` é `true`, `estornadaEm` traz o horário. Compras pendentes e recusadas não aparecem.
+
 ## Decisões
 
 ### Evidência de tentativas (V9)
@@ -349,6 +359,7 @@ Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do c
 - **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
 - **Sem nome de loja**: tentativas expõem só `merchantId` (UUID) e a categoria aceita.
 - **`attempt_evidence_unavailable` sem exportador**: contador em memória + log `WARN` (o projeto não tem actuator/micrometer).
+- **Histórico de vendas por página numerada**: vendas novas entre duas leituras deslocam as páginas, e as últimas linhas de uma podem se repetir na seguinte; o cliente deve descartar `lancamentoId` repetido e recarregar da página 0 para ver vendas novas. A listagem omite a `carteiraId` de propósito: o estorno não precisa dela, e quem a conhece pode gerar recusas no histórico do titular.
 - **Estorno total apenas**: não há estorno parcial nem cancelamento por outros perfis.
 - **Sem rate limit**: nenhum controle de taxa por IP ou usuário, inclusive em login, refresh e confirmação de OTP (o limite de tentativas vale por compra pendente).
 - **Seed e credenciais demonstrativas**: a senha local `password` existe apenas no perfil `local` (`R__seed_local_users.sql` e `scripts/demo.sh`), exclusivamente com dados fictícios.
