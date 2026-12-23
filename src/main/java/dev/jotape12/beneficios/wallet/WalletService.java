@@ -18,10 +18,13 @@ public class WalletService {
 
     private final JdbcTemplate jdbc;
     private final String lockTimeout;
+    private final CreditLimits creditLimits;
 
-    public WalletService(JdbcTemplate jdbc, @Value("${app.wallet.lock-timeout:5s}") String lockTimeout) {
+    public WalletService(JdbcTemplate jdbc, @Value("${app.wallet.lock-timeout:5s}") String lockTimeout,
+            CreditLimits creditLimits) {
         this.jdbc = jdbc;
         this.lockTimeout = lockTimeout;
+        this.creditLimits = creditLimits;
     }
 
     @Transactional
@@ -43,7 +46,8 @@ public class WalletService {
         if (lockedWallets.isEmpty()) {
             throw new WalletNotFoundException();
         }
-        BalanceLimit.requireRoomFor(jdbc, walletId, amount);
+        creditLimits.checkAmount(amount);
+        creditLimits.checkBalance(BalanceLimit.requireRoomFor(jdbc, walletId, amount), amount);
         Long ledgerId = jdbc.queryForObject("INSERT INTO lancamento "
                         + "(carteira_id, tipo, valor_centavos) VALUES (?, 'CREDITO', ?) RETURNING id",
                 Long.class, walletId, amount);

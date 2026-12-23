@@ -411,8 +411,9 @@ class AuthIntegrationTest {
         UUID ownEmptyWallet = createWallet(collaboratorId, "ALIMENTACAO");
         UUID otherWallet = createWallet(otherCollaboratorId, "REFEICAO");
         String rh = tokenFor("RH", RH_ID);
-        credit(rh, ownWallet, "2000000000").andExpect(status().isCreated());
-        credit(rh, ownWallet, "2000000000").andExpect(status().isCreated());
+        // Soma acima de 32 bits: direto no banco, porque o teto por crédito não deixa chegar aqui pela API.
+        insertLedger(ownWallet, "CREDITO", 2_000_000_000L, null, Instant.parse("2025-12-31T00:00:00Z"));
+        insertLedger(ownWallet, "CREDITO", 2_000_000_000L, null, Instant.parse("2025-12-31T00:00:01Z"));
         insertLedger(ownWallet, "DEBITO", 100L, null, Instant.parse("2026-01-01T00:00:00Z"));
         insertLedger(ownWallet, "ESTORNO", 50L, null, Instant.parse("2026-01-01T00:00:01Z"));
         credit(rh, otherWallet, "700").andExpect(status().isCreated());

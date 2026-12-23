@@ -47,7 +47,7 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `GET` | `/health` | Público | `200` com `{"status":"UP"}` se a API alcança o banco; `503` sem detalhes se não alcança em 2 s |
-| `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`); `422` se o saldo passaria do máximo suportado |
+| `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`); `422` acima de R$ 10.000,00 por crédito ou se o saldo passaria de R$ 100.000,00 (padrões configuráveis) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Exige `Idempotency-Key`. Compra concluída (`201`), pendente de OTP (`202`), conflito (`409`) ou rejeição (`422`) |
@@ -308,7 +308,8 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 
 - Valores monetários são sempre inteiros em centavos (`BIGINT` no PostgreSQL, `long` em Java), nunca `double`/`float`, com validação `@Positive` na API e `CHECK (valor_centavos > 0)` no banco.
 - O saldo não existe como coluna mutável: é sempre a soma dos lançamentos (`CREDITO` + `ESTORNO` − `DEBITO`), convertida de `NUMERIC` (`SUM(BIGINT)`) para `long` exato via `BalanceAmounts.exactLong` (sem truncamento silencioso).
-- **Saldo máximo**: `9223372036854775807` centavos por carteira, o maior `long`. Com a carteira travada, crédito e estorno somam o saldo antes de lançar e recusam com `422`, sem lançamento, o que passaria desse valor.
+- **Tetos do crédito**: cada crédito pode ter até `1000000` centavos (R$ 10.000,00) e não pode deixar a carteira acima de `10000000` centavos (R$ 100.000,00). Os valores exatos passam. A recusa é `422`, com o limite em `detail` e sem lançamento, e a soma é feita com a carteira travada. Configure com `CREDITO_LIMITE_CENTAVOS` e `CREDITO_SALDO_LIMITE_CENTAVOS`; valor zero ou negativo impede o boot. Os tetos não valem para estorno, que pode deixar a carteira acima de R$ 100.000,00. Uma carteira acima do teto recusa novos créditos, mas aceita compras e estornos.
+- **Saldo máximo do tipo numérico**: `9223372036854775807` centavos por carteira, o maior `long`. Com a carteira travada, crédito e estorno somam o saldo antes de lançar e recusam com `422`, sem lançamento, o que passaria desse valor.
 - O extrato ordena deterministicamente por `(criado_em DESC, id DESC)` com `size` máximo de `100` e inclui `lancamentoEstornadoId` nos estornos.
 - Triggers append-only em `lancamento` (`V2` `lancamento_append_only` para `UPDATE`/`DELETE` e `V3` `lancamento_no_truncate` para `TRUNCATE`) e em `compra_idempotencia` (`V4`) bloqueiam mutações diretas no banco (não impedem DDL administrativo de dono/superusuário).
 
@@ -341,8 +342,8 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 
 - **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
 - **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
-- **Carteira que já passou do saldo máximo**: se a soma ultrapassou o limite antes desta verificação existir, a carteira não se recupera pela API. O saldo do colaborador (todas as suas carteiras) e novas compras nela respondem `500`; crédito e estorno respondem `422`; o extrato continua legível. Os lançamentos são append-only, então o reparo é manual.
-- **Carteira cheia bloqueia estorno**: um estorno legítimo é recusado com `422` enquanto não houver espaço no saldo; depois de um novo débito, ele pode ser repetido.
+- **Carteira que já passou do saldo máximo do tipo numérico**: se a soma ultrapassou o limite antes desta verificação existir, a carteira não se recupera pela API. O saldo do colaborador (todas as suas carteiras) e novas compras nela respondem `500`; crédito e estorno respondem `422`; o extrato continua legível. Os lançamentos são append-only, então o reparo é manual.
+- **Estorno no saldo máximo do tipo numérico**: um estorno que passaria de `9223372036854775807` centavos é recusado com `422`; depois de um novo débito, ele pode ser repetido. O teto comercial de R$ 100.000,00 não bloqueia estorno.
 - **Access token em voo não é revogado**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
 - **OTP exibido ao colaborador pela API substitui o SMS**: o código é derivado por HMAC e lido em `GET /carteiras/me/confirmacoes`; num fluxo real ele iria por um canal separado. Desenho de estudo.
 - **Pendentes expiram por consulta, sem job**: compras pendentes são marcadas como expiradas ao listar ou confirmar; não há tarefa agendada.
