@@ -3,6 +3,7 @@ package dev.jotape12.beneficios.purchase;
 import dev.jotape12.beneficios.attempt.AttemptEventType;
 import dev.jotape12.beneficios.attempt.AttemptRecorder;
 import dev.jotape12.beneficios.attempt.AttemptStatus;
+import dev.jotape12.beneficios.wallet.BalanceLimit;
 import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
 import dev.jotape12.beneficios.wallet.WalletNotFoundException;
@@ -61,6 +62,7 @@ public class ReversalTransactionService {
         List<Long> existingReversals = jdbc.query("SELECT id FROM lancamento WHERE lancamento_estornado_id = ?",
                 (result, row) -> result.getLong("id"), purchaseId);
         if (!existingReversals.isEmpty()) throw new ReversalConflictException();
+        BalanceLimit.requireRoomFor(jdbc, purchase.carteiraId(), purchase.valorCentavos());
 
         ReversalReceipt receipt = jdbc.queryForObject("INSERT INTO lancamento "
                         + "(carteira_id, estabelecimento_id, tipo, valor_centavos, lancamento_estornado_id) "

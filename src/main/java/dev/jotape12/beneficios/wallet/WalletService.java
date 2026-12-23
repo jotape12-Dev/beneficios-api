@@ -43,6 +43,7 @@ public class WalletService {
         if (lockedWallets.isEmpty()) {
             throw new WalletNotFoundException();
         }
+        BalanceLimit.requireRoomFor(jdbc, walletId, amount);
         Long ledgerId = jdbc.queryForObject("INSERT INTO lancamento "
                         + "(carteira_id, tipo, valor_centavos) VALUES (?, 'CREDITO', ?) RETURNING id",
                 Long.class, walletId, amount);
