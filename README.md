@@ -23,7 +23,7 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 
 **Aviso honesto:**
 - É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
-- A instância pública foi atualizada em 21/12/2026 para o commit `42f0ddb` (migrações Flyway até a V9, com refresh token, confirmação por OTP e evidência de tentativas). Commits posteriores a esse não estão no ar até um novo deploy manual.
+- A instância pública foi atualizada em 22/12/2026 para o commit `eb49ed2` (Tomcat 11.0.29; `/v3/api-docs` e login responderam 200; migrações Flyway até a V9). Commits posteriores dependem de deploy manual.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
