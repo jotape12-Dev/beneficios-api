@@ -260,6 +260,8 @@ curl -i -sS -X POST "http://localhost:8080/compras/${COMPRA_ID}/estorno" \
 
 ### 10. Tentativas de compra (`GET /carteiras/me/tentativas`)
 
+O [Benefits Intelligence](https://github.com/jotape12-Dev/benefits-intelligence) consulta `GET /carteiras/me/tentativas` para localizar as tentativas de compra do titular e usar esse histórico no diagnóstico.
+
 ```bash
 # Lista do titular autenticado (mais recentes primeiro). nextCursor != null => há próxima página.
 curl -sS "http://localhost:8080/carteiras/me/tentativas?limit=20" \
@@ -337,7 +339,7 @@ Contrato: `src/test/resources/contracts/java-attempts.openapi.yaml` (cópia do c
 - **Tentativas esgotadas**: o estabelecimento envia o código para confirmação. O limite padrão é de 3 erros por pendência (`app.compra.otp-max-tentativas`, configurável de 1 a 3). Uma pendência esgotada ocupa uma vaga somente até o fim da janela contada desde sua criação. O último erro não reinicia o prazo. O campo `detail` distingue o `409` do teto daquele de uma pendência expirada.
 - **Chave do OTP distinta e rotação**: `app.compra.otp-key` precisa ser diferente de `JWT_SECRET` (o boot recusa chaves iguais) e ter ao menos 32 bytes. Após a troca da chave, a listagem e a confirmação recalculam o OTP com a nova chave. Consulte a listagem novamente antes de confirmar a compra, pois o código anterior pode ter mudado. A troca preserva a pendência e seu prazo de validade. Uma instância pública, num novo deploy, precisa de chave própria; os valores de `.env.example`, Compose e CI são apenas exemplos.
 - **Mudança de `otp-limite-centavos`**: o novo limite só se aplica à criação de compras com chaves ainda livres.
-- **App iOS sem suporte a compra de valor alto**: o app atual não trata compra `>=` limite (`202`, sem recibo), nem renova a sessão por refresh, nem diferencia o `401` de código OTP errado de sessão expirada. Isso depende da Fase 3 do app, que também precisa de refresh em requisição única (single-flight) para não disparar a colisão conservadora descrita acima. O app exige novo login quando considera a sessão expirada ou recebe `401` de uma requisição da sessão ativa. O access token vale 15 minutos por padrão e o app verifica a expiração com margem de 30 segundos.
+- **Confirmação de compra no iOS** — O cliente iOS interpreta o `202` de `POST /compras` como compra pendente, sem débito, e compartilha uma única renovação de sessão por refresh entre requisições simultâneas. Na confirmação, o cliente reconhece o `401` de código incorreto pelo campo `detail`. Se o texto mudar, o cliente tratará a resposta como sessão expirada.
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa).
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
