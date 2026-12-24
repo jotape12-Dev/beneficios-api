@@ -5,6 +5,7 @@ import dev.jotape12.beneficios.attempt.AttemptNotFoundException;
 import dev.jotape12.beneficios.attempt.InvalidAttemptQueryException;
 import dev.jotape12.beneficios.auth.InvalidCredentialsException;
 import dev.jotape12.beneficios.auth.InvalidRefreshTokenException;
+import dev.jotape12.beneficios.operation.InvalidOperationDayException;
 import dev.jotape12.beneficios.purchase.EstablishmentNotFoundException;
 import dev.jotape12.beneficios.purchase.ConfirmationCodeInvalidException;
 import dev.jotape12.beneficios.purchase.ConfirmationExpiredException;
@@ -166,6 +167,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(AttemptNotFoundException.class)
     ResponseEntity<ProblemDetail> handleAttemptNotFound(AttemptNotFoundException exception) {
         return problem(HttpStatus.NOT_FOUND, "Tentativa não encontrada");
+    }
+
+    @ExceptionHandler(InvalidOperationDayException.class)
+    ResponseEntity<ProblemDetail> handleInvalidOperationDay(InvalidOperationDayException exception) {
+        return problem(HttpStatus.BAD_REQUEST, "Informe dia no formato AAAA-MM-DD");
     }
 
     @ExceptionHandler(InvalidAttemptQueryException.class)

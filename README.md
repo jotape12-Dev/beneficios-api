@@ -57,6 +57,7 @@ A tabela resume as principais respostas de cada rota.
 | `GET` | `/estabelecimentos/me/vendas` | `ESTABELECIMENTO` | Vendas concluídas do próprio estabelecimento, inclusive estornadas (`criado_em DESC, id DESC`, `page` a partir de 0, `size` 1..100). Não traz carteira nem colaborador (`200`/`400`/`401`/`403`) |
 | `GET` | `/carteiras/me/tentativas` | `COLABORADOR` | Tentativas de compra do próprio titular (aprovadas, recusadas, pendentes, expiradas, esgotadas, estornadas); janela máx. 30 dias, `limit` 1..50, cursor opaco. Somente leitura (`200`/`400`/`401`/`403`/`503`) |
 | `GET` | `/carteiras/me/tentativas/{attemptId}` | `COLABORADOR` | Detalhe com eventos sequenciados; mesmo `404` para tentativa ausente ou alheia; nunca expõe OTP (`200`/`401`/`403`/`404`/`503`) |
+| `GET` | `/operacao/agregados?dia=AAAA-MM-DD` | Token de serviço | Contagens de tentativas por estabelecimento e hora fechada. Desligada por padrão: sem `OPERACAO_TOKEN`, responde `404` (`200`/`400`/`401`/`404`) |
 
 ### Refresh token rotativo (`/auth/refresh`, `/auth/logout`)
 
@@ -295,6 +296,29 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 - **Replay**: `201`/`202` repetidos não criam tentativa; cada avaliação `422` cria uma tentativa nova (a recusa continua não consumindo a `Idempotency-Key`).
 - **Expiração projetada**: a leitura não grava `EXPIRADA`; aplica a regra `expira_em <= agora` com o `Clock` injetado e marca `statusSource = PROJECTED_EXPIRY`.
 
+### Agregados de operação (`GET /operacao/agregados`)
+
+Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentativa ou valor.
+
+- **Acesso**: cabeçalho `X-Operacao-Token`, comparado em tempo constante com `OPERACAO_TOKEN` (mínimo de 32 bytes; menor impede o boot). Sem a variável, a rota responde `404`. JWT de usuário não dá acesso.
+- **O que conta**: cada tentativa conta uma vez, na hora em que foi decidida, com o resultado que tinha no fim daquela hora. O dia é o civil de `America/Sao_Paulo`.
+
+| Situação | Campo |
+|---|---|
+| Aprovada na hora, ou pendente confirmada antes do fim da mesma hora | `approvals` |
+| Recusa por saldo na criação | `personalDeclines` |
+| Recusa por categoria | `categoryDeclines` |
+| Pendente, expirada, esgotada ou confirmada só depois da hora | `pendingOrExpiredCount` |
+| Recusa por teto de pendentes | `unknownCauses` |
+| Estorno | Não conta; a compra segue em `approvals` |
+| Repetição idempotente (`201`/`202`), código errado, `400`, `409` e `503` | Não contam |
+
+- **Janela fechada não muda**: confirmação, expiração ou estorno posterior não altera uma hora já publicada; se alterasse, comparar duas consultas revelaria o evento. A hora só aparece 1 minuto depois do fim, por causa de gravações em andamento.
+- **Supressão**: hora com 1 a 4 eventos sai com contagens nulas e `suppressedBelowMinDisclosure = true`. Hora sem eventos sai com zeros. Não há total do dia nem intervalo livre, que permitiriam descobrir a hora suprimida por subtração.
+- **Não medido**: o Java não observa falha técnica. `confirmedTechnicalFailures` e `operationalEligibleAttempts` vão sempre nulos e listados em `notMeasured`, nunca como zero.
+- **`dataCoverageRatio`**: fração da hora já decorrida, `1.0` em hora fechada. Não mede evidência perdida.
+- **Hora em curso**: só com `OPERACAO_INCLUIR_HORA_EM_CURSO=true`, marcada com `partial = true`. Use apenas em demonstração local: consultas repetidas revelam cada evento novo.
+
 ### Decisões: o porquê
 
 - **Livro-razão em vez de saldo mutável**: o saldo é a soma dos lançamentos, e o histórico nunca é reescrito. Uma coluna `saldo` atualizada in loco seria mais simples de ler, mas perderia a trilha de auditoria e abriria espaço para divergência entre saldo e movimentos.
@@ -362,6 +386,9 @@ O estabelecimento vem só do token. Use o `lancamentoId` de cada venda em `POST 
 - **Tentativas anteriores à V9 não existem**: compras e estornos antigos não ganham tentativa; o histórico não é reconstruído.
 - **Tentativa iniciada pelo estabelecimento**: quem informa a `carteiraId` é o estabelecimento; um estabelecimento que conheça o UUID de uma carteira pode gerar recusas no histórico do titular. Mitigação atual: só grava se a carteira existir; não há notificação nem teto por carteira.
 - **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
+- **Agregados protegem eventos, não pessoas**: o mínimo de 5 conta tentativas, então cinco tentativas da mesma pessoa publicam a hora. Numa hora publicada, uma contagem isolada pode ser 1. A própria supressão revela que houve de 1 a 4 eventos.
+- **Agregados podem subestimar recusas**: a evidência de recusa é gravada em melhor esforço, e a resposta não indica o que se perdeu. Horas anteriores à V9 aparecem com zeros, embora não tenham sido observadas.
+- **Agregados sem índice por data**: a consulta percorre `tentativa_compra`; o custo com muitas tentativas não foi medido.
 - **Sem nome de loja**: tentativas expõem só `merchantId` (UUID) e a categoria aceita.
 - **`attempt_evidence_unavailable` sem exportador**: contador em memória + log `WARN` (o projeto não tem actuator/micrometer).
 - **Histórico de vendas por página numerada**: vendas novas entre duas leituras deslocam as páginas, e as últimas linhas de uma podem se repetir na seguinte; o cliente deve descartar `lancamentoId` repetido e recarregar da página 0 para ver vendas novas. A listagem omite a `carteiraId` de propósito: o estorno não precisa dela, e quem a conhece pode gerar recusas no histórico do titular.
