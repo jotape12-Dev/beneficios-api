@@ -313,7 +313,7 @@ Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentat
 | Estorno | Não conta; a compra segue em `approvals` |
 | Repetição idempotente (`201`/`202`), código errado, `400`, `409` e `503` | Não contam |
 
-- **Janela fechada não muda**: confirmação, expiração ou estorno posterior não altera uma hora já publicada; se alterasse, comparar duas consultas revelaria o evento. A hora só aparece 1 minuto depois do fim, por causa de gravações em andamento.
+- **Janela fechada não muda** (salvo gravação atrasada além da folga; ver "Limites conhecidos"): confirmação, expiração ou estorno posterior não altera uma hora já publicada; se alterasse, comparar duas consultas revelaria o evento. A hora só aparece 1 minuto depois do fim, por causa de gravações em andamento.
 - **Supressão**: hora com 1 a 4 eventos sai com contagens nulas e `suppressedBelowMinDisclosure = true`. Hora sem eventos sai com zeros. Não há total do dia nem intervalo livre, que permitiriam descobrir a hora suprimida por subtração.
 - **Não medido**: o Java não observa falha técnica. `confirmedTechnicalFailures` e `operationalEligibleAttempts` vão sempre nulos e listados em `notMeasured`, nunca como zero.
 - **`dataCoverageRatio`**: fração da hora já decorrida, `1.0` em hora fechada. Não mede evidência perdida.
@@ -387,6 +387,8 @@ Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentat
 - **Tentativa iniciada pelo estabelecimento**: quem informa a `carteiraId` é o estabelecimento; um estabelecimento que conheça o UUID de uma carteira pode gerar recusas no histórico do titular. Mitigação atual: só grava se a carteira existir; não há notificação nem teto por carteira.
 - **Repetição de transporte de um `422` vira duas tentativas**: o Java não distingue reenvio de nova tentativa legítima com a mesma chave.
 - **Agregados protegem eventos, não pessoas**: o mínimo de 5 conta tentativas, então cinco tentativas da mesma pessoa publicam a hora. Numa hora publicada, uma contagem isolada pode ser 1. A própria supressão revela que houve de 1 a 4 eventos.
+- **Supressão contornável por quem cria tentativas**: quem tem o token de serviço e também gera tentativas na loja pode somar 5 próprias na mesma hora, fazer a janela ser publicada e subtraí-las para obter as 1 a 4 alheias.
+- **A folga de 1 minuto é heurística**: uma transação que decidiu dentro da hora e só confirmou no banco depois da folga mudaria uma hora já publicada. O caso não foi reproduzido.
 - **Agregados podem subestimar recusas**: a evidência de recusa é gravada em melhor esforço, e a resposta não indica o que se perdeu. Horas anteriores à V9 aparecem com zeros, embora não tenham sido observadas.
 - **Agregados sem índice por data**: a consulta percorre `tentativa_compra`; o custo com muitas tentativas não foi medido.
 - **Sem nome de loja**: tentativas expõem só `merchantId` (UUID) e a categoria aceita.
