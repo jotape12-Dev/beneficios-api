@@ -23,7 +23,7 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 
 **Aviso honesto:**
 - É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
-- A instância pública foi atualizada em 23/12/2026 para o commit `91d1bc3` (Tomcat 11.0.29; `/health` respondeu 200 com `{"status":"UP"}`, `/v3/api-docs` respondeu 200, login demo respondeu 200, `GET /estabelecimentos/me/vendas` respondeu 200 ao estabelecimento demo, 401 sem token e 403 ao colaborador, e logout respondeu 204; migrações Flyway até a V9). Commits posteriores dependem de deploy manual.
+- A instância pública foi atualizada em 24/12/2026, por deploy manual, para o commit `731b64e` (migrações Flyway até a V9). Depois do deploy, foram verificados `/health`, `/v3/api-docs`, login demo, consulta de saldo do colaborador e logout. Os tetos de crédito e de saldo usam os valores padrão, mas a recusa por teto não foi testada nessa instância. Commits posteriores dependem de deploy manual.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
