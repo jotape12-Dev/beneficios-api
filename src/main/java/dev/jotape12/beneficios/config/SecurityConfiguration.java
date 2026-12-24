@@ -1,12 +1,18 @@
 package dev.jotape12.beneficios.config;
 
+import dev.jotape12.beneficios.operation.OperationToken;
 import dev.jotape12.beneficios.user.UserProfile;
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -19,11 +25,38 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
+import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
 
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfiguration {
+    /** Cadeia só dos agregados: não lê JWT; decide pelo token de serviço antes de chegar ao controller. */
+    @Bean
+    @Order(1)
+    SecurityFilterChain operationFilterChain(HttpSecurity http, JsonMapper jsonMapper, OperationToken token) throws Exception {
+        return http.securityMatcher("/operacao/agregados")
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .requestCache(cache -> cache.disable())
+                .authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
+                .addFilterBefore(new OncePerRequestFilter() {
+                    @Override
+                    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+                            FilterChain chain) throws ServletException, IOException {
+                        if (!token.isConfigured()) {
+                            writeProblem(jsonMapper, response, HttpStatus.NOT_FOUND, "Recurso não encontrado");
+                        } else if (!token.matches(request.getHeader(OperationToken.HEADER))) {
+                            writeProblem(jsonMapper, response, HttpStatus.UNAUTHORIZED, "Token de serviço ausente ou inválido");
+                        } else {
+                            chain.doFilter(request, response);
+                        }
+                    }
+                }, AuthorizationFilter.class)
+                .build();
+    }
+
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, JsonMapper jsonMapper) throws Exception {
         return http.csrf(csrf -> csrf.disable())

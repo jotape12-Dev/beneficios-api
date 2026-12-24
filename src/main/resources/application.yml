@@ -32,6 +32,9 @@ app:
   credito:
     limite-centavos: ${CREDITO_LIMITE_CENTAVOS:1000000}
     saldo-limite-centavos: ${CREDITO_SALDO_LIMITE_CENTAVOS:10000000}
+  operacao:
+    token: ${OPERACAO_TOKEN:}
+    incluir-hora-em-curso: ${OPERACAO_INCLUIR_HORA_EM_CURSO:false}
   compra:
     otp-key: ${COMPRA_OTP_KEY}
     otp-limite-centavos: ${COMPRA_OTP_LIMITE_CENTAVOS:20000}
