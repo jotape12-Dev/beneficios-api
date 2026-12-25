@@ -23,7 +23,7 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 
 **Aviso honesto:**
 - É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
-- A instância pública foi atualizada em 24/12/2026, por deploy manual, para o commit `731b64e` (migrações Flyway até a V9). Depois do deploy, foram verificados `/health`, `/v3/api-docs`, login demo, consulta de saldo do colaborador e logout. Os tetos de crédito e de saldo usam os valores padrão, mas a recusa por teto não foi testada nessa instância. Nesse commit, o crédito ainda não usa `Idempotency-Key`: repetir a requisição credita de novo. Commits posteriores dependem de deploy manual.
+- A instância pública foi atualizada em 25/12/2026, por deploy manual, para o commit `f185f8f` (migrações Flyway até a V10). Depois do deploy, foram verificados só `/health` e `/v3/api-docs`, que declara `Idempotency-Key` obrigatória no crédito. Nenhum crédito foi feito nela, então a repetição com a mesma chave e a recusa por teto não foram testadas nessa instância. Commits posteriores dependem de deploy manual.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
