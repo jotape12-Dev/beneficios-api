@@ -147,7 +147,7 @@ class AuthorizationAndProblemDetailMatrixTest {
                 "application/json", "{\"valorCentavos\":1000}"), 403);
         assertProblemUtf8(send("POST", "/carteiras/" + wallet + "/creditos", estabToken, null,
                 "application/json", "{\"valorCentavos\":1000}"), 403);
-        HttpResponse<String> creditResp = send("POST", "/carteiras/" + wallet + "/creditos", rhToken, null,
+        HttpResponse<String> creditResp = send("POST", "/carteiras/" + wallet + "/creditos", rhToken, "matrix-credit",
                 "application/json", "{\"valorCentavos\":1000}");
         assertThat(creditResp.statusCode()).isEqualTo(201);
 

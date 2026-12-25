@@ -150,6 +150,7 @@ class CreditLimitIntegrationTest {
 
     private ResultActions credit(long amount) throws Exception {
         return http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", bearer(UserProfile.RH, HR))
+                .header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":" + amount + "}"));
     }
 

@@ -1,4 +1,4 @@
-package dev.jotape12.beneficios.purchase;
+package dev.jotape12.beneficios.wallet;
 
 public class InvalidIdempotencyKeyException extends RuntimeException {
 }

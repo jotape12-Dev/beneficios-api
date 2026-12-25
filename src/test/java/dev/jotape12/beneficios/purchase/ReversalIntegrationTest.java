@@ -48,6 +48,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @ActiveProfiles("local")
 class ReversalIntegrationTest {
     private static final String SECRET = "test-only-secret-with-at-least-48-bytes-long-for-hmac";
+    private static final UUID HR = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final UUID ESTABLISHMENT = UUID.fromString("00000000-0000-0000-0000-000000000003");
     private static final UUID MARKET_ESTABLISHMENT = UUID.fromString("00000000-0000-0000-0000-000000000005");
     private static final UUID COLLABORATOR = UUID.fromString("00000000-0000-0000-0000-000000000002");
@@ -347,7 +348,7 @@ class ReversalIntegrationTest {
         credit(wallet, 5_000);
         long purchaseToReverse = number(purchase(ESTABLISHMENT, wallet, 500, "mix-original-purchase"), "$.lancamentoId");
         String establishmentToken = bearer(token(UserProfile.ESTABELECIMENTO, ESTABLISHMENT));
-        String rhToken = bearer(token(UserProfile.RH, UUID.randomUUID()));
+        String rhToken = bearer(token(UserProfile.RH, HR));
         CountDownLatch ready = new CountDownLatch(3);
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(3);
@@ -369,6 +370,7 @@ class ReversalIntegrationTest {
                 ready.countDown();
                 if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
                 return http.perform(post("/carteiras/{id}/creditos", wallet).header("Authorization", rhToken)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":700}"))
                         .andReturn().getResponse().getStatus();
             }));
