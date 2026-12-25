@@ -341,6 +341,7 @@ class AuthIntegrationTest {
         for (Map.Entry<String, String> invalidBody : invalidBodies.entrySet()) {
             MvcResult result = http.perform(post("/carteiras/{id}/creditos", wallet)
                             .header("Authorization", "Bearer " + rh)
+                            .header("Idempotency-Key", UUID.randomUUID().toString())
                             .contentType(MediaType.APPLICATION_JSON).content(invalidBody.getKey()))
                     .andExpect(status().isBadRequest())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
@@ -357,10 +358,12 @@ class AuthIntegrationTest {
     void creditReturnsNotFoundForMissingWalletAndBadRequestForMalformedId() throws Exception {
         String rh = tokenFor("RH", RH_ID);
         http.perform(post("/carteiras/{id}/creditos", UUID.randomUUID()).header("Authorization", "Bearer " + rh)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
         http.perform(post("/carteiras/not-a-uuid/creditos").header("Authorization", "Bearer " + rh)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
@@ -553,6 +556,7 @@ class AuthIntegrationTest {
                     HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port
                                     + "/carteiras/" + wallet + "/creditos"))
                             .header("Authorization", bearer).header("Content-Type", "application/json")
+                            .header("Idempotency-Key", UUID.randomUUID().toString())
                             .POST(HttpRequest.BodyPublishers.ofString("{\"valorCentavos\":1}"))
                             .build();
                     return client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
@@ -618,6 +622,7 @@ class AuthIntegrationTest {
             assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
             http.perform(post("/carteiras/{id}/creditos", wallet)
                             .header("Authorization", "Bearer " + tokenFor("RH", RH_ID))
+                            .header("Idempotency-Key", UUID.randomUUID().toString())
                             .contentType(MediaType.APPLICATION_JSON).content("{\"valorCentavos\":1}"))
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
@@ -660,6 +665,7 @@ class AuthIntegrationTest {
     private ResultActions credit(String bearerToken, UUID walletId, String amountJson) throws Exception {
         return http.perform(post("/carteiras/{id}/creditos", walletId)
                 .header("Authorization", "Bearer " + bearerToken)
+                .header("Idempotency-Key", UUID.randomUUID().toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"valorCentavos\":" + amountJson + "}"));
     }

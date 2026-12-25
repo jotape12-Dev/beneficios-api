@@ -13,7 +13,6 @@ import dev.jotape12.beneficios.purchase.ConfirmationExhaustedException;
 import dev.jotape12.beneficios.purchase.ConfirmationForbiddenException;
 import dev.jotape12.beneficios.purchase.ConfirmationInsufficientBalanceException;
 import dev.jotape12.beneficios.purchase.ConfirmationNotFoundException;
-import dev.jotape12.beneficios.purchase.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.purchase.PurchaseConflictException;
 import dev.jotape12.beneficios.purchase.PendingPurchaseConflictException;
 import dev.jotape12.beneficios.purchase.PendingQuotaExceededException;
@@ -23,8 +22,10 @@ import dev.jotape12.beneficios.purchase.ReversalForbiddenException;
 import dev.jotape12.beneficios.purchase.ReversalInvalidTypeException;
 import dev.jotape12.beneficios.purchase.ReversalNotFoundException;
 import dev.jotape12.beneficios.wallet.BalanceLimitExceededException;
+import dev.jotape12.beneficios.wallet.CreditConflictException;
 import dev.jotape12.beneficios.wallet.CreditLimitExceededException;
 import dev.jotape12.beneficios.wallet.InvalidCreditAmountException;
+import dev.jotape12.beneficios.wallet.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.wallet.InvalidPageRequestException;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
 import dev.jotape12.beneficios.wallet.WalletNotFoundException;
@@ -69,8 +70,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem(HttpStatus.BAD_REQUEST, "Idempotency-Key deve conter de 1 a 128 caracteres não brancos");
     }
 
-    @ExceptionHandler(PurchaseConflictException.class)
-    ResponseEntity<ProblemDetail> handlePurchaseConflict(PurchaseConflictException exception) {
+    @ExceptionHandler({PurchaseConflictException.class, CreditConflictException.class})
+    ResponseEntity<ProblemDetail> handleIdempotencyConflict(RuntimeException exception) {
         return problem(HttpStatus.CONFLICT, "Idempotency-Key já foi usada com outra requisição");
     }
 

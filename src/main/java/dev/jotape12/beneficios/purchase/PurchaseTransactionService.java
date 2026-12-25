@@ -5,6 +5,7 @@ import dev.jotape12.beneficios.attempt.AttemptReason;
 import dev.jotape12.beneficios.attempt.AttemptRecorder;
 import dev.jotape12.beneficios.attempt.AttemptStatus;
 import dev.jotape12.beneficios.wallet.BalanceAmounts;
+import dev.jotape12.beneficios.wallet.InvalidIdempotencyKeyException;
 import dev.jotape12.beneficios.wallet.PostgresLockTimeouts;
 import dev.jotape12.beneficios.wallet.WalletLockTimeoutException;
 import dev.jotape12.beneficios.wallet.WalletNotFoundException;

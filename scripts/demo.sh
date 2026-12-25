@@ -85,13 +85,32 @@ TOKEN_COLAB="$(login "colaborador.demo@example.invalid")"
 TOKEN_ESTAB="$(login "estabelecimento.demo@example.invalid")"
 echo "[OK] Tokens emitidos: RH (len=${#TOKEN_RH}), COLABORADOR (len=${#TOKEN_COLAB}), ESTABELECIMENTO (len=${#TOKEN_ESTAB})"
 
-echo "== 2. Crédito em carteira REFEICAO (RH) =="
-status="$(http_call POST "/carteiras/${WALLET_REFEICAO}/creditos" \
-  -H "Authorization: Bearer ${TOKEN_RH}" \
-  -H 'Content-Type: application/json' \
-  -d '{"valorCentavos":5000}')"
+RUN_SUFFIX="$(date +%s)-$$"
+
+echo "== 2. Crédito em carteira REFEICAO (RH), com repetição =="
+credit() {
+  http_call POST "/carteiras/${WALLET_REFEICAO}/creditos" \
+    -H "Authorization: Bearer ${TOKEN_RH}" \
+    -H "Idempotency-Key: demo-credito-${RUN_SUFFIX}" \
+    -H 'Content-Type: application/json' \
+    -d '{"valorCentavos":5000}'
+}
+status="$(credit)"
 assert_status "$status" "201" "POST /carteiras/{id}/creditos"
-echo "[OK] Crédito 201: $(cat "${TMP_DIR}/body")"
+CREDITO_SNAPSHOT="$(cat "${TMP_DIR}/body")"
+echo "[OK] Crédito 201: ${CREDITO_SNAPSHOT}"
+SALDO_POS_CREDITO="$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")"
+status="$(credit)"
+assert_status "$status" "201" "POST /carteiras/{id}/creditos (repetição)"
+if [[ "$(cat "${TMP_DIR}/body")" != "${CREDITO_SNAPSHOT}" ]]; then
+  echo "[ERRO] A repetição do crédito divergiu da resposta original!" >&2
+  exit 1
+fi
+if [[ "$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")" != "${SALDO_POS_CREDITO}" ]]; then
+  echo "[ERRO] A repetição do crédito mudou o saldo!" >&2
+  exit 1
+fi
+echo "[OK] Repetição 201 devolveu a mesma resposta e não mudou o saldo."
 
 echo "== 3. Consulta de saldo (COLABORADOR) =="
 SALDO_ANTES="$(get_wallet_balance "${TOKEN_COLAB}" "${WALLET_REFEICAO}")"
@@ -110,7 +129,6 @@ print(f"[OK] Extrato: totalElements={total}, retornados={count}")
 ' "${TMP_DIR}/body"
 
 echo "== 5. Compra em estabelecimento REFEICAO (ESTABELECIMENTO) =="
-RUN_SUFFIX="$(date +%s)-$$"
 IDEMP_KEY="demo-compra-${RUN_SUFFIX}"
 COMPRA_PAYLOAD="{\"carteiraId\":\"${WALLET_REFEICAO}\",\"valorCentavos\":2000}"
 

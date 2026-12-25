@@ -23,7 +23,7 @@ Há uma instância de demonstração publicada pelo dono do projeto em **https:/
 
 **Aviso honesto:**
 - É uma demonstração de estudo, com dados fictícios, e não um serviço em uso real.
-- A instância pública foi atualizada em 24/12/2026, por deploy manual, para o commit `731b64e` (migrações Flyway até a V9). Depois do deploy, foram verificados `/health`, `/v3/api-docs`, login demo, consulta de saldo do colaborador e logout. Os tetos de crédito e de saldo usam os valores padrão, mas a recusa por teto não foi testada nessa instância. Commits posteriores dependem de deploy manual.
+- A instância pública foi atualizada em 24/12/2026, por deploy manual, para o commit `731b64e` (migrações Flyway até a V9). Depois do deploy, foram verificados `/health`, `/v3/api-docs`, login demo, consulta de saldo do colaborador e logout. Os tetos de crédito e de saldo usam os valores padrão, mas a recusa por teto não foi testada nessa instância. Nesse commit, o crédito ainda não usa `Idempotency-Key`: repetir a requisição credita de novo. Commits posteriores dependem de deploy manual.
 - Os usuários e a senha (`password`) são públicos e estão listados na seção "Seed fictício" abaixo.
 - Qualquer pessoa pode creditar, comprar e estornar; portanto os saldos podem estar alterados.
 - Sem garantia de disponibilidade nem de preservação dos dados; sem SLA.
@@ -47,7 +47,7 @@ A tabela resume as principais respostas de cada rota.
 | `POST` | `/auth/refresh` | Público | Troca um refresh token válido por um par novo (rotação); corpo `{"refreshToken":"..."}` (`200`/`400`/`401`/`503`) |
 | `POST` | `/auth/logout` | Público | Revoga a família do refresh (`204`, inclusive para token desconhecido). Corpo inválido (`400`) ou timeout de trava (`503`) |
 | `GET` | `/health` | Público | `200` com `{"status":"UP"}` se a API alcança o banco; `503` sem detalhes se não alcança em 2 s |
-| `POST` | `/carteiras/{id}/creditos` | `RH` | Credita valor positivo em centavos (`201`); `422` acima de R$ 10.000,00 por crédito ou se o saldo passaria de R$ 100.000,00 (padrões configuráveis) |
+| `POST` | `/carteiras/{id}/creditos` | `RH` | Exige `Idempotency-Key`. Credita valor positivo em centavos (`201`); `409` se a chave já foi usada com outra carteira ou outro valor; `422` acima de R$ 10.000,00 por crédito ou se o saldo passaria de R$ 100.000,00 (padrões configuráveis) |
 | `GET` | `/carteiras/me/saldo` | `COLABORADOR` | Saldo calculado por carteira do `uid` autenticado (`200`) |
 | `GET` | `/carteiras/me/extrato` | `COLABORADOR` | Extrato paginado (`criado_em DESC, id DESC`, `size <= 100`) (`200`) |
 | `POST` | `/compras` | `ESTABELECIMENTO` | Exige `Idempotency-Key`. Compra concluída (`201`), pendente de OTP (`202`), conflito (`409`) ou rejeição (`422`) |
@@ -121,7 +121,7 @@ O repositório usa Maven Wrapper (`./mvnw`) com Java 17 e sobe PostgreSQL real v
 
 ## Exemplos `curl`
 
-Execute os passos na mesma sessão Bash, com Python 3 e o perfil `local`. O [scripts/demo.sh](scripts/demo.sh) automatiza login, crédito, saldo, extrato, compra direta, replay, conflito de chave, saldo insuficiente e estorno. Renovação, logout e OTP aparecem apenas nos exemplos manuais.
+Execute os passos na mesma sessão Bash, com Python 3 e o perfil `local`. O [scripts/demo.sh](scripts/demo.sh) automatiza login, crédito com repetição, saldo, extrato, compra direta, replay, conflito de chave, saldo insuficiente e estorno. Renovação, logout e OTP aparecem apenas nos exemplos manuais.
 
 ### 1. Login (`POST /auth/login`)
 
@@ -165,8 +165,17 @@ curl -i -sS -X POST http://localhost:8080/auth/logout -H 'Content-Type: applicat
 ### 2. Crédito (`POST /carteiras/{id}/creditos`)
 
 ```bash
+CHAVE_CREDITO=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
 curl -sS -X POST http://localhost:8080/carteiras/10000000-0000-0000-0000-000000000001/creditos \
   -H "Authorization: Bearer ${TOKEN_RH}" \
+  -H "Idempotency-Key: ${CHAVE_CREDITO}" \
+  -H 'Content-Type: application/json' \
+  -d '{"valorCentavos":5000}'
+
+# Se a resposta se perder, repita com a mesma chave: 201 com o mesmo lancamentoId, sem novo crédito.
+curl -sS -X POST http://localhost:8080/carteiras/10000000-0000-0000-0000-000000000001/creditos \
+  -H "Authorization: Bearer ${TOKEN_RH}" \
+  -H "Idempotency-Key: ${CHAVE_CREDITO}" \
   -H 'Content-Type: application/json' \
   -d '{"valorCentavos":5000}'
 ```
@@ -220,6 +229,7 @@ Com o limite padrão de `20000` centavos, compras a partir desse valor exigem OT
 ```bash
 curl -fsS -X POST http://localhost:8080/carteiras/10000000-0000-0000-0000-000000000001/creditos \
   -H "Authorization: Bearer ${TOKEN_RH}" \
+  -H "Idempotency-Key: $(python3 -I -c 'import uuid; print(uuid.uuid4())')" \
   -H 'Content-Type: application/json' \
   -d '{"valorCentavos":20000}'
 
@@ -335,22 +345,24 @@ Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentat
 - **Tetos do crédito**: cada crédito pode ter até `1000000` centavos (R$ 10.000,00) e não pode deixar a carteira acima de `10000000` centavos (R$ 100.000,00). Os valores exatos passam. A recusa é `422`, com o limite em `detail` e sem lançamento, e a soma é feita com a carteira travada. Configure com `CREDITO_LIMITE_CENTAVOS` e `CREDITO_SALDO_LIMITE_CENTAVOS`; valor zero ou negativo impede o boot. Os tetos não valem para estorno, que pode deixar a carteira acima de R$ 100.000,00. Uma carteira acima do teto recusa novos créditos, mas aceita compras e estornos.
 - **Saldo máximo do tipo numérico**: `9223372036854775807` centavos por carteira, o maior `long`. Com a carteira travada, crédito e estorno somam o saldo antes de lançar e recusam com `422`, sem lançamento, o que passaria desse valor.
 - O extrato ordena deterministicamente por `(criado_em DESC, id DESC)` com `size` máximo de `100` e inclui `lancamentoEstornadoId` nos estornos.
-- Triggers append-only em `lancamento` (`V2` `lancamento_append_only` para `UPDATE`/`DELETE` e `V3` `lancamento_no_truncate` para `TRUNCATE`) e em `compra_idempotencia` (`V4`) bloqueiam mutações diretas no banco (não impedem DDL administrativo de dono/superusuário).
+- Triggers append-only em `lancamento` (`V2` `lancamento_append_only` para `UPDATE`/`DELETE` e `V3` `lancamento_no_truncate` para `TRUNCATE`) em `compra_idempotencia` (`V4`) e em `credito_idempotencia` (`V10`) bloqueiam mutações diretas no banco (não impedem DDL administrativo de dono/superusuário).
 
 ### Concorrência, ordem de locks e defesa em profundidade
 
 - **Bloqueio pessimista na carteira**: crédito (`WalletService`), criação e confirmação de compra e estorno (`ReversalTransactionService`) executam `SELECT ... FROM carteira WHERE id = ? FOR UPDATE` via `JdbcTemplate` (SQL literal, sem cache L1).
-- **Lock transacional de idempotência**: a compra adquire `pg_advisory_xact_lock(hash64(estabelecimento_id, idempotency_key))` antes de consultar `compra_idempotencia`.
+- **Lock transacional de idempotência**: a compra adquire `pg_advisory_xact_lock(hash64(estabelecimento_id, idempotency_key))` antes de consultar `compra_idempotencia`. O crédito faz o mesmo com `hash64("credito", rh_id, idempotency_key)` e `credito_idempotencia`.
 - **Timeout configurável (`app.wallet.lock-timeout`)**: padrão **`5s`** (configurável por propriedade; `SET LOCAL lock_timeout`), convertendo `SQLState 55P03` em `503 Service Unavailable` (`ProblemDetail`).
-- **Ordem das travas**: uma compra nova segue `advisory → carteira` e a confirmação segue `advisory → compra_pendente → carteira`. Crédito e estorno travam a carteira. Essa ordem reduz o risco de deadlock nesses fluxos.
+- **Ordem das travas**: uma compra nova segue `advisory → carteira` e a confirmação segue `advisory → compra_pendente → carteira`. O crédito segue `advisory → carteira` e o estorno trava só a carteira. Essa ordem reduz o risco de deadlock nesses fluxos.
 - **Estorno e índice único parcial (`V6__unique_purchase_reversal.sql`)**: a ordem de validação no estorno é fixa (`404` compra inexistente → `422` tipo `!= DEBITO` → `403` dono diferente, incluindo `uid` sem vínculo de estabelecimento → `FOR UPDATE` na carteira → reconsulta `409` → saldo máximo `422` → `INSERT ESTORNO`). Como defesa em profundidade, `uq_lancamento_estornado_id` (`UNIQUE (lancamento_estornado_id) WHERE lancamento_estornado_id IS NOT NULL`) garante unicidade no banco; `ReversalService` intercepta `PSQLException` com `SQLState 23505` e constraint exata `uq_lancamento_estornado_id` fora da transação abortada e converte em `409` (relançando outras constraints ou `23503`).
 
 ### Idempotência
 
-- Cabeçalho `Idempotency-Key` obrigatório (1 a 128 caracteres não brancos; fora disso, `400 ProblemDetail`).
+- Cabeçalho `Idempotency-Key` obrigatório em `POST /compras` e em `POST /carteiras/{id}/creditos` (1 a 128 caracteres não brancos; fora disso, `400 ProblemDetail`).
 - O hash da requisição é `SHA-256` da string canônica tipada `carteiraId=<id>|valorCentavos=<long>`. A ordem dos campos e os espaços no JSON não alteram o hash. Para o mesmo estabelecimento e chave, outro conteúdo gera `409`.
 - Com o mesmo conteúdo, o replay de `POST /compras` consulta a chave sob a trava de idempotência, sem travar a carteira nem reavaliar categoria, saldo ou limite de OTP. Retorna `202` com o mesmo ID e vencimento enquanto a compra está pendente, `409` se venceu ou esgotou as tentativas e `201` se foi concluída.
 - A resposta `201` original é gravada como snapshot imutável em `compra_idempotencia` (com FK para `lancamento` restaurada em `V5`), nunca modificada pelo estorno: um replay tardio após estorno devolve o snapshot original sem novo débito.
+- **Crédito (`V10`)**: a chave vale por usuário de RH e usa o mesmo hash. A repetição devolve o `201` original, gravado em `credito_idempotencia` na mesma transação do lançamento, sem reavaliar carteira, tetos ou saldo. Outra carteira ou outro valor gera `409`.
+- Recusas (`400`, `404`, `422`) e `503` não gravam a chave do crédito: a mesma chave pode ser reenviada e será avaliada de novo.
 
 ### Autenticação JWT e `ProblemDetail` (RFC 9457)
 
@@ -364,8 +376,9 @@ Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentat
 
 ## Limites conhecidos (lista honesta)
 
-- **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` não expiram nem possuem rotina de expurgo.
-- **Crédito sem idempotência**: `POST /carteiras/{id}/creditos` não aceita nem controla `Idempotency-Key`.
+- **Idempotência sem TTL**: chaves gravadas em `compra_idempotencia` e `credito_idempotencia` não expiram nem possuem rotina de expurgo.
+- **A chave do crédito é obrigatória desde a `V10`**: clientes que não a enviam recebem `400` e não conseguem creditar. O app e os scripts que creditam precisam ser atualizados junto com a API.
+- **A proteção do crédito depende do cliente**: a API reconhece a repetição pela chave. Duas requisições iguais com chaves diferentes, ou de dois usuários de RH, são dois créditos, e crédito não tem estorno. Créditos em dobro anteriores à `V10` não são detectados nem corrigidos.
 - **Carteira que já passou do saldo máximo do tipo numérico**: se a soma ultrapassou o limite antes desta verificação existir, a carteira não se recupera pela API. O saldo do colaborador (todas as suas carteiras) e novas compras nela respondem `500`; crédito e estorno respondem `422`; o extrato continua legível. Os lançamentos são append-only, então o reparo é manual.
 - **Estorno no saldo máximo do tipo numérico**: um estorno que passaria de `9223372036854775807` centavos é recusado com `422`; depois de um novo débito, ele pode ser repetido. O teto comercial de R$ 100.000,00 não bloqueia estorno.
 - **Access token em voo não é revogado**: o logout e a revogação da família de refresh não invalidam um access token já emitido, que segue válido até expirar. HS256 simétrico foi adotado por ser monolito de estudo com emissor e verificador únicos.
