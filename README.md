@@ -9,6 +9,18 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
 > - **App iOS** que consome esta API (repositório separado): https://github.com/jotape12-Dev/beneficios-ios
 
+> **A IA do projeto está NÃO APROVADA.** Esta API não tem IA. O assistente que a consulta, no [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence#resultado-do-test-v8-não-aprovado), foi reprovado no test-v8: reconheceu só 13 de 38 perguntas sobre saldo, a fidelidade financeira de C (a configuração com modelo) ficou em 58/62 e a abstenção em 21/30, e duas credenciais fictícias chegaram ao modelo local.
+
+## Os três repositórios
+
+| Repositório | Papel |
+|---|---|
+| [beneficios-api](https://github.com/jotape12-Dev/beneficios-api) | Java. Guarda o dinheiro: crédito, compra, confirmação, estorno e o registro de cada tentativa. Decide o que é aceito. |
+| [beneficios-ios](https://github.com/jotape12-Dev/beneficios-ios) | App de colaborador, caixa e RH. Fala com o Java para operar e com o BI para perguntar. |
+| [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence) | Assistente e painel `/ops`. Lê o Java com o token do próprio titular e explica. Não autoriza nem movimenta dinheiro. |
+
+O [roteiro de demonstração](https://github.com/jotape12-Dev/benefits-intelligence/blob/main/docs/roteiro.md) usa os três juntos.
+
 ## O que é e o que NÃO é
 
 - **O que é**: projeto de estudo e portfólio técnico focado em modelagem financeira em livro-razão (valores inteiros em centavos), controle de concorrência com bloqueio pessimista, idempotência com snapshot imutável, estorno único, autenticação/autorização por perfil com JWT, erros padronizados em `ProblemDetail` (RFC 9457), testes com PostgreSQL real e pipeline de CI (testes, smoke de Docker Compose e scan SCA).
@@ -391,7 +403,7 @@ Contagens para o painel do `benefits-intelligence`, sem pessoa, carteira, tentat
 - **Tentativas esgotadas**: o estabelecimento envia o código para confirmação. O limite padrão é de 3 erros por pendência (`app.compra.otp-max-tentativas`, configurável de 1 a 3). Uma pendência esgotada ocupa uma vaga somente até o fim da janela contada desde sua criação. O último erro não reinicia o prazo. O campo `detail` distingue o `409` do teto daquele de uma pendência expirada.
 - **Chave do OTP distinta e rotação**: `app.compra.otp-key` precisa ser diferente de `JWT_SECRET` (o boot recusa chaves iguais) e ter ao menos 32 bytes. Após a troca da chave, a listagem e a confirmação recalculam o OTP com a nova chave. Consulte a listagem novamente antes de confirmar a compra, pois o código anterior pode ter mudado. A troca preserva a pendência e seu prazo de validade. Uma instância pública, num novo deploy, precisa de chave própria; os valores de `.env.example`, Compose e CI são apenas exemplos.
 - **Mudança de `otp-limite-centavos`**: o novo limite só se aplica à criação de compras com chaves ainda livres.
-- **Compra de valor alto no iOS**: no commit `6d85ab6`, o app mostra ao estabelecimento que o `202` é uma pendência sem débito, mas não tem tela para consultar o código nem para confirmar a compra; essas chamadas existem só no núcleo `BeneficiosCore`. O núcleo compartilha uma única renovação de sessão entre requisições simultâneas e reconhece o `401` de código incorreto pelo campo `detail`. Se o texto mudar, o cliente tratará a resposta como sessão expirada, renovará a sessão e repetirá o envio, gastando outra tentativa.
+- **Código de confirmação errado responde `401`**: é o mesmo status de sessão inválida. O app iOS reconhece o código errado pelo campo `detail`; qualquer outro `401` na confirmação mantém a pendência e a sessão e pede nova digitação, sem reenvio automático.
 - **Ramo `23505 -> 409` do estorno**: testado de forma automatizada por injeção/mock unitário em `ReversalServiceTest` (não por corrida real com a reconsulta ativa).
 - **Ordem `404 -> 422 -> 403` no estorno (risco residual aceito)**: como a existência e o tipo do lançamento são verificados antes da autoria, um `ESTABELECIMENTO` autenticado pode inferir a existência e o tipo (compra ou crédito/estorno) de um ID de lançamento que não lhe pertence. Decisão consciente sem exposição de saldo, cliente ou valor; mitigação possível seria devolver `404` uniforme para lançamento alheio.
 - **Testes de crédito concorrente**: verificam a conclusão das operações e a soma dos lançamentos nos cenários exercitados. Os testes com `FOR SHARE` e leitura pós-lock verificam o bloqueio da carteira.
