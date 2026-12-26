@@ -9,7 +9,7 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 > - **Livro-razão**: saldo é a soma de lançamentos em centavos; a tabela `lancamento` só recebe inserções (triggers bloqueiam `UPDATE`/`DELETE`/`TRUNCATE`).
 > - **App iOS** que consome esta API (repositório separado): https://github.com/jotape12-Dev/beneficios-ios
 
-> **A IA do projeto está NÃO APROVADA.** Esta API não tem IA. O assistente que a consulta, no [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence#resultado-do-test-v8-não-aprovado), foi reprovado no test-v8: reconheceu só 13 de 38 perguntas sobre saldo, a fidelidade financeira de C (a configuração com modelo) ficou em 58/62 e a abstenção em 21/30, e duas credenciais fictícias chegaram ao modelo local.
+> **A IA do projeto está NÃO APROVADA.** Esta API não tem IA. O assistente que a consulta, no [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence#resultado-do-test-v8-não-aprovado), foi reprovado no test-v8: reconheceu só 13 de 38 perguntas sobre saldo, a fidelidade financeira de C (a configuração com modelo) ficou em 58/62 e a abstenção em 21/30, e duas credenciais fictícias chegaram ao modelo local. A entrega está bloqueada em A, B e C, inclusive no modo por regras, sem modelo.
 
 ## Os três repositórios
 
@@ -17,7 +17,7 @@ API REST de estudo para uma carteira de benefícios corporativos (`REFEICAO` e `
 |---|---|
 | [beneficios-api](https://github.com/jotape12-Dev/beneficios-api) | Java. Guarda o dinheiro: crédito, compra, confirmação, estorno e o registro de cada tentativa. Decide o que é aceito. |
 | [beneficios-ios](https://github.com/jotape12-Dev/beneficios-ios) | App de colaborador, caixa e RH. Fala com o Java para operar e com o BI para perguntar. |
-| [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence) | Assistente e painel `/ops`. Lê o Java com o token do próprio titular e explica. Não autoriza nem movimenta dinheiro. |
+| [benefits-intelligence](https://github.com/jotape12-Dev/benefits-intelligence) | Assistente e painel `/ops`. O assistente lê o Java com o token do próprio titular e explica. O painel tem token próprio e mostra histórico sintético; só em `make demo-ciclo` entram contagens do Java por loja e hora (sem pessoa, carteira ou valor) e relatos escritos no app. Nenhum dos dois autoriza nem movimenta dinheiro. |
 
 O [roteiro de demonstração](https://github.com/jotape12-Dev/benefits-intelligence/blob/main/docs/roteiro.md) usa os três juntos.
 
